@@ -17,6 +17,7 @@ import PayrollRun from '../models/PayrollRun.js';
 import Payslip from '../models/Payslip.js';
 import AttendanceSummary from '../models/AttendanceSummary.js';
 import AuditLog from '../models/AuditLog.js';
+import { PLATFORM_AUDIT_ACTIONS } from '../services/auditService.js';
 
 export const getOnboardingStatus = async (req, res) => {
   try {
@@ -281,7 +282,14 @@ export const exportTenantBackup = async (req, res) => {
       PayrollRun.find({ tenantId }).lean(),
       Payslip.find({ tenantId }).lean(),
       AttendanceSummary.find({ tenantId }).sort({ attendanceDate: -1 }).limit(2000).lean(),
-      AuditLog.find({ tenantId }).sort({ createdAt: -1 }).limit(1000).lean(),
+      AuditLog.find({
+        tenantId,
+        scope: { $ne: 'PLATFORM' },
+        action: { $nin: PLATFORM_AUDIT_ACTIONS },
+      })
+        .sort({ createdAt: -1 })
+        .limit(1000)
+        .lean(),
     ]);
 
     const data = {

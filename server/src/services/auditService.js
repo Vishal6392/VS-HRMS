@@ -1,8 +1,20 @@
 import AuditLog from '../models/AuditLog.js';
 
+export const PLATFORM_AUDIT_ACTIONS = [
+  'TENANT_CREATED',
+  'TENANT_UPDATED',
+  'TENANT_STATUS_UPDATED',
+  'TENANT_FEATURES_UPDATED',
+  'START_TENANT_IMPERSONATION',
+  'END_TENANT_IMPERSONATION',
+];
+
+const PLATFORM_ACTION_SET = new Set(PLATFORM_AUDIT_ACTIONS);
+
 export const logAudit = async ({
   req,
   tenantId,
+  scope,
   performedBy,
   performedByName,
   action,
@@ -19,8 +31,16 @@ export const logAudit = async ({
     const resolvedTenantId =
       tenantId !== undefined ? tenantId : (req?.tenantId || req?.user?.tenantId || null);
 
+    const isPlatformActor =
+      scope === 'PLATFORM' ||
+      PLATFORM_ACTION_SET.has(action) ||
+      Boolean(req?.isPlatformSuperAdmin) ||
+      req?.user?.accessRole === 'PLATFORM_SUPERADMIN' ||
+      Boolean(req?.impersonation?.active);
+
     await AuditLog.create({
       tenantId: resolvedTenantId,
+      scope: isPlatformActor ? 'PLATFORM' : 'TENANT',
       performedBy: performedBy || req?.user?._id || null,
       performedByName: performedByName || req?.user?.fullName || req?.user?.email || 'Admin',
       action,

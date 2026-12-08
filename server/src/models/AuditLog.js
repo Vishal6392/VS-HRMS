@@ -8,6 +8,12 @@ const auditLogSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    scope: {
+      type: String,
+      enum: ['TENANT', 'PLATFORM'],
+      default: 'TENANT',
+      index: true,
+    },
     performedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

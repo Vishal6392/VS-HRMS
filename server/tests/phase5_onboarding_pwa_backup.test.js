@@ -219,6 +219,21 @@ test('Phase 5: 5-Step Setup Wizard, Bulk Shift/Employee Import, Tenant Backup Dr
   assert.equal(verifyBad.data.success, false);
   assert.equal(verifyBad.data.data.checksumValid, false);
 
+  // 5b. Company Audit Logs must NEVER leak Platform SuperAdmin actions or SuperAdmin email
+  const companyLogsRes = await apiCall('/audit-logs', { token: ownerToken });
+  assert.equal(companyLogsRes.status, 200);
+  const leakedPlatformLogs = (companyLogsRes.data.data || []).filter(
+    (l) =>
+      l.action === 'TENANT_CREATED' ||
+      l.scope === 'PLATFORM' ||
+      l.performedBy?.email === process.env.SUPERADMIN_EMAIL
+  );
+  assert.equal(
+    leakedPlatformLogs.length,
+    0,
+    `Company audit logs leaked platform logs: ${JSON.stringify(leakedPlatformLogs)}`
+  );
+
   // 6. Verify PWA manifest, service worker, and icon exist in client/public
   const publicDir = path.resolve(process.cwd(), '../client/public');
   assert.ok(fs.existsSync(path.join(publicDir, 'manifest.webmanifest')));

@@ -42,7 +42,7 @@ export const getDevices = async (req, res) => {
   try {
     const [devices, flags] = await Promise.all([
       BiometricDevice.find({ tenantId: req.tenantId })
-        .populate('locationId', 'name code')
+        .populate('locationId', 'locationName locationCode')
         .sort({ createdAt: -1 }),
       FeatureFlag.findOne({ tenantId: req.tenantId }).lean(),
     ]);

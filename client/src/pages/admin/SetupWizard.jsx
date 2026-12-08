@@ -116,10 +116,8 @@ export default function SetupWizard() {
     try {
       await api.put('/tenant/settings', {
         defaultLanguage: brandForm.defaultLanguage,
-        branding: {
-          appName: brandForm.appName,
-          loginTagline: brandForm.loginTagline,
-        },
+        appName: brandForm.appName,
+        loginTagline: brandForm.loginTagline,
       });
       setNotice('Branding & default language saved.');
       await markStepDone(1, 2);

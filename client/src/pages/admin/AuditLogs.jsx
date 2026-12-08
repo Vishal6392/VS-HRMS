@@ -133,10 +133,18 @@ export const AuditLogs = () => {
                     </td>
 
                     <td className="py-3 px-3 text-slate-700">
-                      <span className="font-medium">{log.targetRecord?.model}:</span>{' '}
-                      <span className="text-slate-500 font-mono">
-                        {log.targetRecord?.identifier || log.targetRecord?.id}
-                      </span>
+                      {log.targetRecord?.model ? (
+                        <>
+                          <span className="font-medium">{log.targetRecord.model}:</span>{' '}
+                          <span className="text-slate-500 font-mono">
+                            {log.targetRecord?.identifier || log.targetRecord?.id || '—'}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-slate-400">
+                          {log.targetRecord?.identifier || log.targetRecord?.id || '—'}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-3 px-3 text-slate-600 max-w-xs truncate">

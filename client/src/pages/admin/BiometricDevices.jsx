@@ -274,7 +274,7 @@ export default function BiometricDevices() {
                 <option value="">Any / Unassigned</option>
                 {locations.map((loc) => (
                   <option key={loc._id} value={loc._id}>
-                    {loc.name}
+                    {loc.locationName || loc.name}
                   </option>
                 ))}
               </select>
@@ -413,7 +413,10 @@ export default function BiometricDevices() {
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{d.deviceName}</div>
                       <div className="text-xs text-slate-500">
-                        {d.deviceType} {d.locationId?.name ? `· ${d.locationId.name}` : ''}
+                        {d.deviceType}{' '}
+                        {d.locationId?.locationName || d.locationId?.name
+                          ? `· ${d.locationId.locationName || d.locationId.name}`
+                          : ''}
                       </div>
                     </td>
                     <td className="px-4 py-3 font-mono text-xs">
