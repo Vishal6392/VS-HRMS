@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const AttendanceAdjustmentSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     employee: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Employee',
@@ -67,8 +73,9 @@ const AttendanceAdjustmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Prevent duplicate active adjustments for same employee on same date
-AttendanceAdjustmentSchema.index({ employee: 1, date: 1 }, { unique: true });
+// Prevent duplicate active adjustments for same tenant + employee on same date
+AttendanceAdjustmentSchema.index({ tenantId: 1, employee: 1, date: 1 }, { unique: true });
+AttendanceAdjustmentSchema.index({ tenantId: 1, date: 1, status: 1 });
 
 const AttendanceAdjustment = mongoose.model('AttendanceAdjustment', AttendanceAdjustmentSchema);
 export default AttendanceAdjustment;

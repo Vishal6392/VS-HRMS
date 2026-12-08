@@ -17,6 +17,12 @@ const splitSegmentSchema = new mongoose.Schema({
 
 const shiftSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     shiftName: {
       type: String,
       required: true,
@@ -25,7 +31,6 @@ const shiftSchema = new mongoose.Schema(
     shiftCode: {
       type: String,
       required: true,
-      unique: true,
       uppercase: true,
       trim: true,
     },
@@ -77,5 +82,7 @@ const shiftSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+shiftSchema.index({ tenantId: 1, shiftCode: 1 }, { unique: true });
 
 export default mongoose.model('Shift', shiftSchema);

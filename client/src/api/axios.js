@@ -1,27 +1,42 @@
 import axios from 'axios';
-import { mockHandleRequest } from './mockService';
 
-const isGitHubPages =
-  typeof window !== 'undefined' &&
-  (window.location.hostname.includes('github.io') || window.location.hostname.includes('pages.dev'));
+const isDemoMockEnabled = import.meta.env.VITE_ENABLE_DEMO_MOCK === 'true';
+
+// Short-lived access token lives ONLY in memory (never in localStorage).
+let inMemoryAccessToken = null;
+let refreshPromise = null;
+
+export const setAccessToken = (token) => {
+  inMemoryAccessToken = token || null;
+};
+
+export const getAccessToken = () => inMemoryAccessToken;
+
+export const clearLegacyStorage = () => {
+  try {
+    localStorage.removeItem('hrms_token');
+    localStorage.removeItem('hrms_user');
+    localStorage.removeItem('gridnest_token');
+  } catch {}
+};
 
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Attach JWT token to requests if present
 api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('hrms_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+  async (config) => {
+    if (inMemoryAccessToken) {
+      config.headers.Authorization = `Bearer ${inMemoryAccessToken}`;
     }
 
-    // If on GitHub Pages, use in-browser mock adapter directly
-    if (isGitHubPages) {
+    // Explicit opt-in demo mock adapter ONLY (never active in production builds by default)
+    if (isDemoMockEnabled) {
+      const { mockHandleRequest } = await import('./mockService');
       config.adapter = async (cfg) => {
         const mockRes = await mockHandleRequest(cfg);
         if (mockRes.status >= 200 && mockRes.status < 300) {
@@ -32,11 +47,10 @@ api.interceptors.request.use(
             headers: {},
             config: cfg,
           };
-        } else {
-          const err = new Error(mockRes.data?.message || 'Mock Error');
-          err.response = { data: mockRes.data, status: mockRes.status };
-          throw err;
         }
+        const err = new Error(mockRes.data?.message || 'Demo Mock Error');
+        err.response = { data: mockRes.data, status: mockRes.status };
+        throw err;
       };
     }
 
@@ -45,33 +59,55 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Catch 401 Unauthorized globally
+export const refreshSessionToken = async () => {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post('/api/auth/refresh', {}, { withCredentials: true })
+      .then((res) => {
+        if (res.data?.success && res.data?.token) {
+          setAccessToken(res.data.token);
+          return res.data;
+        }
+        setAccessToken(null);
+        return null;
+      })
+      .catch(() => {
+        setAccessToken(null);
+        return null;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+};
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    // If backend connection refused (e.g. static host without server), fallback to mock
-    if (
-      error.code === 'ERR_NETWORK' ||
-      error.message?.includes('Network Error') ||
-      (error.response && error.response.status === 404)
-    ) {
-      try {
-        const mockRes = await mockHandleRequest(error.config);
-        if (mockRes.status >= 200 && mockRes.status < 300) {
-          return { data: mockRes.data, status: mockRes.status };
-        }
-      } catch (mockErr) {
-        // Fall through
-      }
-    }
+    const originalRequest = error.config || {};
+    const status = error.response?.status;
+    const reqUrl = String(originalRequest.url || '');
 
-    if (error.response && error.response.status === 401) {
-      localStorage.removeItem('hrms_token');
-      localStorage.removeItem('hrms_user');
-      if (window.location.pathname !== '/login') {
+    const isAuthRoute =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/refresh') ||
+      reqUrl.includes('/auth/logout');
+
+    if (status === 401 && !originalRequest._retry && !isAuthRoute && !isDemoMockEnabled) {
+      originalRequest._retry = true;
+      const refreshed = await refreshSessionToken();
+      if (refreshed?.token) {
+        originalRequest.headers = originalRequest.headers || {};
+        originalRequest.headers.Authorization = `Bearer ${refreshed.token}`;
+        return api(originalRequest);
+      }
+      clearLegacyStorage();
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.href = '/login';
       }
     }
+
     return Promise.reject(error);
   }
 );

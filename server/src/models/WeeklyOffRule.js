@@ -2,10 +2,15 @@ import mongoose from 'mongoose';
 
 const weeklyOffRuleSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     department: {
       type: String,
       required: true,
-      unique: true,
       trim: true,
     },
     days: {
@@ -31,5 +36,7 @@ const weeklyOffRuleSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+weeklyOffRuleSchema.index({ tenantId: 1, department: 1 }, { unique: true });
 
 export default mongoose.model('WeeklyOffRule', weeklyOffRuleSchema);

@@ -6,18 +6,19 @@ import {
   updateShift,
   toggleShiftStatus,
 } from '../controllers/shiftController.js';
-import { protect, requireRole } from '../middleware/auth.js';
+import { protect } from '../middleware/auth.js';
+import { requireCompanyOwnerOrHR, requireTenantContext } from '../middleware/tenantScope.js';
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect, requireTenantContext);
 
 router.get('/', getShifts);
 router.get('/:id', getShiftById);
 
-// Admin only actions
-router.post('/', requireRole('admin'), createShift);
-router.put('/:id', requireRole('admin'), updateShift);
-router.patch('/:id/toggle-status', requireRole('admin'), toggleShiftStatus);
+// Company Owner / HR Admin only actions
+router.post('/', requireCompanyOwnerOrHR, createShift);
+router.put('/:id', requireCompanyOwnerOrHR, updateShift);
+router.patch('/:id/toggle-status', requireCompanyOwnerOrHR, toggleShiftStatus);
 
 export default router;

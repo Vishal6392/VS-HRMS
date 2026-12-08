@@ -18,7 +18,7 @@ import {
 import { formatDate } from '../../utils/formatters';
 
 export const Profile = () => {
-  const { user } = useAuth();
+  const { user, completeForcedPasswordChange } = useAuth();
   const emp = user?.employee;
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -40,6 +40,9 @@ export const Profile = () => {
       });
 
       if (res.data.success) {
+        if (res.data.token && res.data.user) {
+          completeForcedPasswordChange({ token: res.data.token, user: res.data.user });
+        }
         setPassFeedback({ type: 'success', message: 'Password updated successfully!' });
         setCurrentPassword('');
         setNewPassword('');
@@ -107,6 +110,26 @@ export const Profile = () => {
               <span className="text-[10px] text-slate-400 block uppercase">Joining Date</span>
               <span className="font-semibold text-slate-800">
                 {emp?.joiningDate ? formatDate(emp.joiningDate) : '—'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-slate-600">
+            <Briefcase className="w-4 h-4 text-slate-400 shrink-0" />
+            <div>
+              <span className="text-[10px] text-slate-400 block uppercase">Primary Location / Type</span>
+              <span className="font-semibold text-slate-800">
+                {emp?.primaryLocationId?.locationName || 'Assigned Sites'} · {emp?.staffType || 'MONTHLY'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-slate-600">
+            <User className="w-4 h-4 text-slate-400 shrink-0" />
+            <div>
+              <span className="text-[10px] text-slate-400 block uppercase">Reporting Manager</span>
+              <span className="font-semibold text-slate-800">
+                {emp?.reportingManagerId?.fullName || emp?.reportingManager || 'HR / Management'}
               </span>
             </div>
           </div>
@@ -190,7 +213,7 @@ export const Profile = () => {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-500"

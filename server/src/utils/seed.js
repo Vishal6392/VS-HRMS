@@ -13,19 +13,33 @@ import WeeklyOffRule from '../models/WeeklyOffRule.js';
 import AuditLog from '../models/AuditLog.js';
 import { connectDB, closeDB } from '../config/db.js';
 import { syncSuperAdminFromEnv } from './syncSuperAdmin.js';
+import {
+  dropLegacyNonTenantIndexes,
+  ensureDefaultTenant,
+  migrateLegacyRecordsToTenant,
+} from './tenantBootstrap.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-export const seedDatabase = async () => {
+export const seedDatabase = async (targetTenantId = null) => {
   try {
-    console.log('🌱 Checking HRMS system base configuration...');
+    console.log('🌱 Checking GridNest HRMS base configuration...');
 
-    // 1. Ensure Standard Shift Masters exist
-    let generalShift = await Shift.findOne({ shiftCode: 'GEN-01' });
+    await dropLegacyNonTenantIndexes();
+    let tenantId = targetTenantId;
+    if (!tenantId) {
+      const { tenant } = await ensureDefaultTenant();
+      tenantId = tenant._id;
+      await migrateLegacyRecordsToTenant(tenantId);
+    }
+
+    // 1. Ensure Standard Shift Masters exist for this tenant
+    let generalShift = await Shift.findOne({ tenantId, shiftCode: 'GEN-01' });
     if (!generalShift) {
       generalShift = await Shift.create({
+        tenantId,
         shiftName: 'General Day Shift',
         shiftCode: 'GEN-01',
         shiftType: 'GENERAL',
@@ -39,9 +53,10 @@ export const seedDatabase = async () => {
       console.log('✅ Created General Day Shift master.');
     }
 
-    let nightShift = await Shift.findOne({ shiftCode: 'NGT-01' });
+    let nightShift = await Shift.findOne({ tenantId, shiftCode: 'NGT-01' });
     if (!nightShift) {
       nightShift = await Shift.create({
+        tenantId,
         shiftName: 'Night Operations Shift',
         shiftCode: 'NGT-01',
         shiftType: 'NIGHT',
@@ -55,9 +70,10 @@ export const seedDatabase = async () => {
       console.log('✅ Created Night Operations Shift master.');
     }
 
-    let splitShift = await Shift.findOne({ shiftCode: 'SPL-01' });
+    let splitShift = await Shift.findOne({ tenantId, shiftCode: 'SPL-01' });
     if (!splitShift) {
       splitShift = await Shift.create({
+        tenantId,
         shiftName: 'Hospitality Split Shift',
         shiftCode: 'SPL-01',
         shiftType: 'SPLIT',
@@ -75,11 +91,13 @@ export const seedDatabase = async () => {
       console.log('✅ Created Hospitality Split Shift master.');
     }
 
-    // 2. Ensure default Location Master exists
-    let headOffice = await Location.findOne({ locationName: 'Lucknow Head Office' });
+    // 2. Ensure default Location Master exists for this tenant
+    let headOffice = await Location.findOne({ tenantId, locationName: 'Lucknow Head Office' });
     if (!headOffice) {
       headOffice = await Location.create({
+        tenantId,
         locationName: 'Lucknow Head Office',
+        locationCode: 'LKO-HQ',
         locationType: 'OFFICE',
         address: 'Hazratganj, Lucknow, Uttar Pradesh 226001',
         latitude: 26.8467,
@@ -93,9 +111,10 @@ export const seedDatabase = async () => {
     }
 
     // 3. Ensure Default Weekly Off Pattern exists (IT Support default: Sat + Sun)
-    let itRule = await WeeklyOffRule.findOne({ department: 'IT Support' });
+    let itRule = await WeeklyOffRule.findOne({ tenantId, department: 'IT Support' });
     if (!itRule) {
       await WeeklyOffRule.create({
+        tenantId,
         department: 'IT Support',
         days: [0, 6], // Sunday & Saturday
         description: 'Default IT Support 24x7 weekend off pattern (overridden by roster)',
@@ -103,16 +122,17 @@ export const seedDatabase = async () => {
       console.log('✅ Created default Weekly Off Rule for IT Support (Sat+Sun).');
     }
 
-    let defaultRule = await WeeklyOffRule.findOne({ department: 'DEFAULT' });
+    let defaultRule = await WeeklyOffRule.findOne({ tenantId, department: 'DEFAULT' });
     if (!defaultRule) {
       await WeeklyOffRule.create({
+        tenantId,
         department: 'DEFAULT',
         days: [0, 6], // Sunday & Saturday
         description: 'General corporate default weekly off pattern',
       });
     }
 
-    // 4. Ensure Sample Standard Holidays exist for 2026
+    // 4. Ensure Sample Standard Holidays exist for current year
     const currentYear = new Date().getFullYear();
     const standardHolidays = [
       { holidayName: 'Republic Day', date: `${currentYear}-01-26`, type: 'NATIONAL', description: 'National Holiday' },
@@ -121,16 +141,17 @@ export const seedDatabase = async () => {
     ];
 
     for (const h of standardHolidays) {
-      const existingH = await Holiday.findOne({ date: h.date });
+      const existingH = await Holiday.findOne({ tenantId, date: h.date });
       if (!existingH) {
-        await Holiday.create(h);
+        await Holiday.create({ tenantId, ...h });
       }
     }
 
-    // 5. Synchronize SuperAdmin from Environment Variables
+    // 5. Synchronize Platform SuperAdmin from Environment Variables
     await syncSuperAdminFromEnv();
 
-    console.log('✨ HRMS system verified. No dummy employees created.');
+    console.log('✨ GridNest HRMS base configuration verified. No dummy employees created.');
+    return { tenantId };
   } catch (error) {
     console.error('❌ Error during system base verification:', error);
     throw error;

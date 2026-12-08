@@ -1,25 +1,108 @@
 import Employee from '../models/Employee.js';
 import User from '../models/User.js';
 import Shift from '../models/Shift.js';
+import Location from '../models/Location.js';
+import ShiftRoster from '../models/ShiftRoster.js';
+import EmployeeLocationAssignment from '../models/EmployeeLocationAssignment.js';
 import AttendanceEvent from '../models/AttendanceEvent.js';
 import AttendanceSummary from '../models/AttendanceSummary.js';
+import RefreshToken from '../models/RefreshToken.js';
 import { logAudit } from '../services/auditService.js';
+import { escapeRegex } from '../utils/regex.js';
+import { isPasswordAcceptable } from '../config/securityConfig.js';
+import { assertTenantQuota } from '../utils/tenantQuota.js';
+import {
+  COMPANY_ADMIN_ROLES,
+  getScopedEmployeeIdsForAreaManager,
+  isAreaManagerRequest,
+  isEmployeeInScope,
+  ROLES,
+} from '../middleware/tenantScope.js';
+
+/**
+ * Resolve and validate optional primaryLocationId, reportingManagerId, and biometricUserId within tenant.
+ */
+const resolveTenantEmployeeLinks = async (tenantId, { primaryLocationId, reportingManagerId, biometricUserId, excludeEmployeeId = null }) => {
+  const result = {};
+
+  if (primaryLocationId !== undefined) {
+    if (!primaryLocationId) {
+      result.primaryLocationId = null;
+    } else {
+      const loc = await Location.findOne({ _id: primaryLocationId, tenantId });
+      if (!loc) {
+        const err = new Error('Primary work location not found in this company.');
+        err.statusCode = 400;
+        throw err;
+      }
+      result.primaryLocationId = loc._id;
+    }
+  }
+
+  if (reportingManagerId !== undefined) {
+    if (!reportingManagerId) {
+      result.reportingManagerId = null;
+    } else {
+      if (excludeEmployeeId && String(reportingManagerId) === String(excludeEmployeeId)) {
+        const err = new Error('Employee cannot be their own reporting manager.');
+        err.statusCode = 400;
+        throw err;
+      }
+      const mgr = await Employee.findOne({ _id: reportingManagerId, tenantId }).select('fullName employeeId');
+      if (!mgr) {
+        const err = new Error('Reporting manager not found in this company.');
+        err.statusCode = 400;
+        throw err;
+      }
+      result.reportingManagerId = mgr._id;
+      result.reportingManagerName = mgr.fullName;
+    }
+  }
+
+  if (biometricUserId !== undefined) {
+    const cleanBio = String(biometricUserId || '').trim();
+    if (!cleanBio) {
+      result.biometricUserId = undefined;
+    } else {
+      const dupFilter = { tenantId, biometricUserId: cleanBio };
+      if (excludeEmployeeId) dupFilter._id = { $ne: excludeEmployeeId };
+      const dupBio = await Employee.findOne(dupFilter).select('_id employeeId');
+      if (dupBio) {
+        const err = new Error(`Biometric User ID '${cleanBio}' is already assigned to employee ${dupBio.employeeId}.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      result.biometricUserId = cleanBio;
+    }
+  }
+
+  return result;
+};
 
 export const getEmployees = async (req, res) => {
   try {
-    const { search, department, shift, status, page = 1, limit = 50 } = req.query;
-    const query = {};
+    const { search, department, shift, status, locationId, staffType, page = 1, limit = 50 } = req.query;
+    const query = { tenantId: req.tenantId };
 
     if (department) query.department = department;
     if (shift) query.assignedShift = shift;
     if (status) query.employmentStatus = status;
+    if (locationId) query.primaryLocationId = locationId;
+    if (staffType) query.staffType = staffType;
 
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query._id = { $in: scopedIds };
+    }
+
+    const adminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
     query.employeeId = { $ne: 'ADM001' };
-    query.email = { $ne: adminEmail };
+    if (adminEmail) {
+      query.email = { $ne: adminEmail };
+    }
 
     if (search) {
-      const searchRegex = new RegExp(search.trim(), 'i');
+      const searchRegex = new RegExp(escapeRegex(search.trim()), 'i');
       query.$and = [
         {
           $or: [
@@ -27,6 +110,7 @@ export const getEmployees = async (req, res) => {
             { employeeId: searchRegex },
             { email: searchRegex },
             { designation: searchRegex },
+            { biometricUserId: searchRegex },
           ],
         },
       ];
@@ -35,6 +119,8 @@ export const getEmployees = async (req, res) => {
     const total = await Employee.countDocuments(query);
     const employees = await Employee.find(query)
       .populate('assignedShift', 'shiftName shiftCode shiftType startTime endTime')
+      .populate('primaryLocationId', 'locationName locationCode locationType')
+      .populate('reportingManagerId', 'fullName employeeId')
       .sort({ employeeId: 1 })
       .skip((page - 1) * limit)
       .limit(Number(limit));
@@ -47,18 +133,31 @@ export const getEmployees = async (req, res) => {
       data: employees,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 };
 
 export const getEmployeeById = async (req, res) => {
   try {
-    const employee = await Employee.findById(req.params.id)
+    const requesterEmpId = req.user?.employee?._id || req.user?.employee;
+    const isSelf = requesterEmpId && String(requesterEmpId) === String(req.params.id);
+
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId })
       .populate('assignedShift')
-      .populate('user', 'email role isActive lastLogin');
+      .populate('primaryLocationId', 'locationName locationCode locationType')
+      .populate('reportingManagerId', 'fullName employeeId')
+      .populate('user', 'email role accessRole managedLocationIds isActive lastLogin mustChangePassword');
 
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+
+    const isCompanyAdmin = COMPANY_ADMIN_ROLES.includes(req.effectiveAccessRole);
+    if (!isSelf && (!isCompanyAdmin || !(await isEmployeeInScope(req, employee)))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: You do not have permission to view this employee profile.',
+      });
     }
 
     res.json({ success: true, data: employee });
@@ -78,65 +177,105 @@ export const createEmployee = async (req, res) => {
       designation,
       joiningDate,
       reportingManager,
+      reportingManagerId,
+      primaryLocationId,
+      staffType,
+      whatsappNumber,
+      whatsappOptIn,
+      biometricUserId,
+      documents,
       assignedShift,
-      password = 'Password@123',
+      password,
       profilePhoto,
       role = 'employee',
     } = req.body;
 
-    if (!employeeId || !fullName || !mobile || !email || !department || !designation || !joiningDate || !assignedShift) {
+    if (!employeeId || !fullName || !mobile || !email || !department || !designation || !joiningDate || !assignedShift || !password) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide all required employee fields.',
+        message: 'Please provide all required employee fields including an initial password.',
       });
     }
 
-    // Check duplicate employee ID or email
-    const existingId = await Employee.findOne({ employeeId: employeeId.toUpperCase().trim() });
+    await assertTenantQuota(req.tenant, 'employees');
+
+    const pwCheck = isPasswordAcceptable(password);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ success: false, message: pwCheck.message });
+    }
+
+    const cleanEmpId = employeeId.toUpperCase().trim();
+    const cleanEmail = email.toLowerCase().trim();
+
+    // Check duplicate employee ID or email inside tenant
+    const existingId = await Employee.findOne({ tenantId: req.tenantId, employeeId: cleanEmpId });
     if (existingId) {
       return res.status(400).json({
         success: false,
-        message: `Employee ID '${employeeId}' is already registered.`,
+        message: `Employee ID '${employeeId}' is already registered in this company.`,
       });
     }
 
-    const existingEmail = await User.findOne({ email: email.toLowerCase().trim() });
+    const existingEmail = await User.findOne({ tenantId: req.tenantId, email: cleanEmail });
     if (existingEmail) {
       return res.status(400).json({
         success: false,
-        message: `Email '${email}' is already associated with an account.`,
+        message: `Email '${email}' is already associated with an account in this company.`,
       });
     }
 
-    // Validate shift exists
-    const shift = await Shift.findById(assignedShift);
+    // Validate shift exists inside tenant
+    const shift = await Shift.findOne({ _id: assignedShift, tenantId: req.tenantId });
     if (!shift) {
-      return res.status(400).json({ success: false, message: 'Assigned shift does not exist.' });
+      return res.status(400).json({ success: false, message: 'Assigned shift does not exist in this company.' });
     }
 
+    const links = await resolveTenantEmployeeLinks(req.tenantId, {
+      primaryLocationId,
+      reportingManagerId,
+      biometricUserId,
+    });
+
+    const resolvedAccessRole = role === 'admin' ? ROLES.HR_ADMIN : ROLES.EMPLOYEE;
+
     // 1. Create Employee
-    const employee = await Employee.create({
-      employeeId: employeeId.toUpperCase().trim(),
+    const employeePayload = {
+      tenantId: req.tenantId,
+      employeeId: cleanEmpId,
       fullName: fullName.trim(),
       mobile: mobile.trim(),
-      email: email.toLowerCase().trim(),
+      email: cleanEmail,
       department: department.trim(),
       designation: designation.trim(),
+      staffType: staffType || 'MONTHLY',
       joiningDate: new Date(joiningDate),
-      reportingManager: reportingManager ? reportingManager.trim() : '',
+      reportingManager: (reportingManager ?? links.reportingManagerName ?? '').trim(),
+      reportingManagerId: links.reportingManagerId || null,
+      primaryLocationId: links.primaryLocationId || null,
+      whatsappNumber: whatsappNumber ? String(whatsappNumber).trim() : mobile.trim(),
+      whatsappOptIn: Boolean(whatsappOptIn),
+      documents: Array.isArray(documents) ? documents : [],
       assignedShift,
       profilePhoto: profilePhoto || '',
       attendanceLocationPolicy: req.body.attendanceLocationPolicy || 'ASSIGNED_LOCATIONS',
       employmentStatus: 'ACTIVE',
-    });
+    };
+    if (links.biometricUserId) {
+      employeePayload.biometricUserId = links.biometricUserId;
+    }
 
-    // 2. Create User login credentials
+    const employee = await Employee.create(employeePayload);
+
+    // 2. Create User login credentials (require password change on first login)
     const user = await User.create({
-      email: email.toLowerCase().trim(),
+      tenantId: req.tenantId,
+      email: cleanEmail,
       password,
-      role: role || 'employee',
+      role: resolvedAccessRole === ROLES.HR_ADMIN ? 'admin' : 'employee',
+      accessRole: resolvedAccessRole,
       employee: employee._id,
       isActive: true,
+      mustChangePassword: true,
     });
 
     employee.user = user._id;
@@ -155,10 +294,14 @@ export const createEmployee = async (req, res) => {
         email: employee.email,
         department: employee.department,
         designation: employee.designation,
+        staffType: employee.staffType,
       },
     });
 
-    const populatedEmployee = await Employee.findById(employee._id).populate('assignedShift');
+    const populatedEmployee = await Employee.findById(employee._id)
+      .populate('assignedShift')
+      .populate('primaryLocationId', 'locationName locationCode locationType')
+      .populate('reportingManagerId', 'fullName employeeId');
 
     res.status(201).json({
       success: true,
@@ -166,18 +309,58 @@ export const createEmployee = async (req, res) => {
       data: populatedEmployee,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 
 export const updateEmployee = async (req, res) => {
   try {
-    const employee = await Employee.findById(req.params.id);
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
 
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Employee is outside your assigned location area.',
+      });
+    }
+
+    // Area Managers cannot grant or change tenant-wide status/assignments outside area scope
+    if (isAreaManagerRequest(req) && req.body.primaryLocationId !== undefined) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Area Managers cannot reassign primary work locations.',
+      });
+    }
+
     const beforeValue = employee.toObject();
+
+    if (req.body.assignedShift && String(req.body.assignedShift) !== String(employee.assignedShift)) {
+      const shiftExists = await Shift.findOne({ _id: req.body.assignedShift, tenantId: req.tenantId });
+      if (!shiftExists) {
+        return res.status(400).json({ success: false, message: 'Assigned shift does not exist in this company.' });
+      }
+    }
+
+    if (
+      req.body.employmentStatus === 'ACTIVE' &&
+      employee.employmentStatus !== 'ACTIVE'
+    ) {
+      await assertTenantQuota(req.tenant, 'employees');
+    }
+
+    const links = await resolveTenantEmployeeLinks(req.tenantId, {
+      primaryLocationId: req.body.primaryLocationId,
+      reportingManagerId: req.body.reportingManagerId,
+      biometricUserId: req.body.biometricUserId,
+      excludeEmployeeId: employee._id,
+    });
 
     const allowedFields = [
       'fullName',
@@ -190,6 +373,11 @@ export const updateEmployee = async (req, res) => {
       'profilePhoto',
       'employmentStatus',
       'attendanceLocationPolicy',
+      'staffType',
+      'whatsappNumber',
+      'whatsappOptIn',
+      'exitDate',
+      'documents',
     ];
 
     allowedFields.forEach((field) => {
@@ -198,15 +386,30 @@ export const updateEmployee = async (req, res) => {
       }
     });
 
-    // Handle email update with uniqueness validation and sync to User account
+    if (links.primaryLocationId !== undefined) {
+      employee.primaryLocationId = links.primaryLocationId;
+    }
+    if (links.reportingManagerId !== undefined) {
+      employee.reportingManagerId = links.reportingManagerId;
+      if (req.body.reportingManager === undefined && links.reportingManagerName) {
+        employee.reportingManager = links.reportingManagerName;
+      }
+    }
+    if (req.body.biometricUserId !== undefined) {
+      employee.biometricUserId = links.biometricUserId;
+    }
+
+    // Handle email update with uniqueness validation within tenant and sync to User account
     if (req.body.email && req.body.email.toLowerCase().trim() !== employee.email) {
       const newEmail = req.body.email.toLowerCase().trim();
 
       const duplicateUser = await User.findOne({
+        tenantId: req.tenantId,
         email: newEmail,
         _id: { $ne: employee.user },
       });
       const duplicateEmp = await Employee.findOne({
+        tenantId: req.tenantId,
         email: newEmail,
         _id: { $ne: employee._id },
       });
@@ -214,25 +417,23 @@ export const updateEmployee = async (req, res) => {
       if (duplicateUser || duplicateEmp) {
         return res.status(400).json({
           success: false,
-          message: `Email '${newEmail}' is already registered with another account.`,
+          message: `Email '${newEmail}' is already registered with another account in this company.`,
         });
       }
 
       employee.email = newEmail;
 
-      // Update User account email as well
       await User.findOneAndUpdate(
-        { $or: [{ employee: employee._id }, { _id: employee.user }] },
+        { tenantId: req.tenantId, $or: [{ employee: employee._id }, { _id: employee.user }] },
         { email: newEmail }
       );
     }
 
     await employee.save();
 
-    // If status changed, sync User account isActive
     if (req.body.employmentStatus !== undefined) {
       await User.findOneAndUpdate(
-        { employee: employee._id },
+        { tenantId: req.tenantId, employee: employee._id },
         { isActive: req.body.employmentStatus === 'ACTIVE' }
       );
     }
@@ -248,7 +449,10 @@ export const updateEmployee = async (req, res) => {
       afterValue: employee.toObject(),
     });
 
-    const updated = await Employee.findById(employee._id).populate('assignedShift');
+    const updated = await Employee.findById(employee._id)
+      .populate('assignedShift')
+      .populate('primaryLocationId', 'locationName locationCode locationType')
+      .populate('reportingManagerId', 'fullName employeeId');
 
     res.json({
       success: true,
@@ -256,44 +460,52 @@ export const updateEmployee = async (req, res) => {
       data: updated,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 
 export const deleteEmployee = async (req, res) => {
   try {
-    const employee = await Employee.findById(req.params.id);
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
 
-    // Safety: Protect SuperAdmin account from deletion
-    if (employee.employeeId === 'ADM001' || employee.email === 'admin@hrms.local') {
-      return res.status(400).json({ success: false, message: 'SuperAdmin account cannot be deleted.' });
+    const superAdminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
+    if (employee.employeeId === 'ADM001' || (superAdminEmail && employee.email === superAdminEmail)) {
+      return res.status(400).json({ success: false, message: 'Protected admin account cannot be deleted.' });
     }
 
     const linkedUser = await User.findOne({
+      tenantId: req.tenantId,
       $or: [{ employee: employee._id }, { email: employee.email }, { _id: employee.user }],
     });
 
-    if (linkedUser && linkedUser.role === 'admin') {
-      return res.status(400).json({ success: false, message: 'Admin accounts cannot be deleted.' });
+    if (
+      linkedUser &&
+      (linkedUser.role === 'admin' ||
+        COMPANY_ADMIN_ROLES.includes(linkedUser.accessRole) ||
+        linkedUser.accessRole === ROLES.PLATFORM_SUPERADMIN)
+    ) {
+      return res.status(400).json({ success: false, message: 'Admin accounts cannot be deleted here.' });
     }
 
-    // 1. Delete associated User account
     if (linkedUser) {
+      await RefreshToken.deleteMany({ user: linkedUser._id });
       await User.findByIdAndDelete(linkedUser._id);
     }
 
-    // 2. Delete associated Attendance Events and Summaries
-    await AttendanceEvent.deleteMany({
-      $or: [{ employee: employee._id }, { employeeId: employee.employeeId }],
-    });
-    await AttendanceSummary.deleteMany({
-      $or: [{ employee: employee._id }, { employeeId: employee.employeeId }],
-    });
+    await Promise.all([
+      AttendanceEvent.deleteMany({ tenantId: req.tenantId, $or: [{ employee: employee._id }, { employeeId: employee.employeeId }] }),
+      AttendanceSummary.deleteMany({ tenantId: req.tenantId, $or: [{ employee: employee._id }, { employeeId: employee.employeeId }] }),
+      ShiftRoster.deleteMany({ tenantId: req.tenantId, employee: employee._id }),
+      EmployeeLocationAssignment.deleteMany({ tenantId: req.tenantId, employeeId: employee._id }),
+    ]);
 
-    // 3. Delete Employee document
     await Employee.findByIdAndDelete(employee._id);
 
     await logAudit({
@@ -316,17 +528,28 @@ export const deleteEmployee = async (req, res) => {
 
 export const toggleEmployeeStatus = async (req, res) => {
   try {
-    const employee = await Employee.findById(req.params.id);
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
 
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your area scope.' });
+    }
+
     const newStatus = employee.employmentStatus === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    if (newStatus === 'ACTIVE') {
+      await assertTenantQuota(req.tenant, 'employees');
+    }
+
     employee.employmentStatus = newStatus;
+    if (newStatus === 'ACTIVE') {
+      employee.exitDate = null;
+    }
     await employee.save();
 
     await User.findOneAndUpdate(
-      { employee: employee._id },
+      { tenantId: req.tenantId, employee: employee._id },
       { isActive: newStatus === 'ACTIVE' }
     );
 
@@ -345,42 +568,61 @@ export const toggleEmployeeStatus = async (req, res) => {
       data: employee,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 
 export const adminResetEmployeePassword = async (req, res) => {
   try {
     const { newPassword } = req.body;
-    if (!newPassword || newPassword.length < 6) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+    const pwCheck = isPasswordAcceptable(newPassword || '');
+    if (!newPassword || !pwCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        message: pwCheck.message || 'Password must be at least 8 characters.',
+      });
     }
 
-    const employee = await Employee.findById(req.params.id);
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
 
-    let user = await User.findOne({ employee: employee._id });
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your area scope.' });
+    }
+
+    let user = await User.findOne({ tenantId: req.tenantId, employee: employee._id });
     if (!user) {
-      user = await User.findOne({ email: employee.email });
+      user = await User.findOne({ tenantId: req.tenantId, email: employee.email });
     }
 
     if (!user) {
-      // Create user account if missing
       user = await User.create({
+        tenantId: req.tenantId,
         email: employee.email,
         password: newPassword,
         role: 'employee',
+        accessRole: ROLES.EMPLOYEE,
         employee: employee._id,
         isActive: employee.employmentStatus === 'ACTIVE',
+        mustChangePassword: true,
       });
       employee.user = user._id;
       await employee.save();
     } else {
       user.password = newPassword;
+      user.mustChangePassword = true;
+      user.failedLoginAttempts = 0;
+      user.lockUntil = null;
       await user.save();
     }
+
+    await RefreshToken.updateMany({ user: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
 
     await logAudit({
       req,

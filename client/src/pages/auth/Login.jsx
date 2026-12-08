@@ -1,39 +1,78 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Lock,
-  Mail,
   ArrowRight,
   AlertCircle,
   Building2,
   User,
-  Phone,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
   X,
-  Loader2,
+  Globe,
+  Hash,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBrand } from '../../context/BrandContext';
+import { useLanguage } from '../../context/LanguageContext';
 import api from '../../api/axios';
 import Button from '../../components/common/Button';
 
 export const Login = () => {
   const { login } = useAuth();
+  const { branding, setGuestBranding, resetGuestBranding } = useBrand();
+  const { language, toggleLanguage, t } = useLanguage();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
+  const [companyCode, setCompanyCode] = useState(() => (searchParams.get('company') || '').toUpperCase());
+  const [requiresCompanyCode, setRequiresCompanyCode] = useState(false);
+  const [companyPreviewName, setCompanyPreviewName] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
 
+  const previewCompanyBranding = async (codeValue) => {
+    const trimmed = String(codeValue || '').trim().toUpperCase();
+    if (!trimmed) {
+      setCompanyPreviewName('');
+      resetGuestBranding();
+      return;
+    }
+    try {
+      const res = await api.get(`/public/branding?companyCode=${encodeURIComponent(trimmed)}`);
+      if (res.data?.success && res.data?.found) {
+        setGuestBranding(res.data.branding);
+        setCompanyPreviewName(res.data.tenant?.name || trimmed);
+      } else {
+        setCompanyPreviewName('');
+        resetGuestBranding();
+      }
+    } catch {
+      setCompanyPreviewName('');
+      resetGuestBranding();
+    }
+  };
+
+  useEffect(() => {
+    const initialCode = searchParams.get('company');
+    if (initialCode) {
+      previewCompanyBranding(initialCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Forgot Password Modal State
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
-  const [forgotStep, setForgotStep] = useState(1); // 1: Verify, 2: New Password, 3: Success
+  const [forgotStep, setForgotStep] = useState(1); // 1: Request OTP, 2: Verify OTP, 3: New Password, 4: Success
   const [forgotIdentifier, setForgotIdentifier] = useState('');
-  const [forgotMobile, setForgotMobile] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotResetToken, setForgotResetToken] = useState('');
+  const [forgotInfoMessage, setForgotInfoMessage] = useState('');
   const [verifiedUser, setVerifiedUser] = useState(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -53,9 +92,13 @@ export const Login = () => {
     setErrorMessage(null);
 
     try {
-      const res = await login(identifier, password);
+      const res = await login(identifier, password, companyCode.trim());
       if (res.success) {
-        if (res.user.role === 'admin') {
+        if (res.user.mustChangePassword) {
+          navigate('/change-password');
+        } else if (res.user.isPlatformSuperAdmin) {
+          navigate('/superadmin');
+        } else if (res.user.role === 'admin') {
           navigate('/admin/dashboard');
         } else {
           navigate('/employee/dashboard');
@@ -64,6 +107,9 @@ export const Login = () => {
         setErrorMessage(res.message || 'Invalid credentials.');
       }
     } catch (err) {
+      if (err.response?.data?.code === 'COMPANY_CODE_REQUIRED') {
+        setRequiresCompanyCode(true);
+      }
       setErrorMessage(
         err.response?.data?.message || err.message || 'Login failed. Please check server connection.'
       );
@@ -74,7 +120,9 @@ export const Login = () => {
 
   const openForgotModal = () => {
     setForgotIdentifier(identifier);
-    setForgotMobile('');
+    setForgotOtp('');
+    setForgotResetToken('');
+    setForgotInfoMessage('');
     setVerifiedUser(null);
     setNewPassword('');
     setConfirmPassword('');
@@ -84,7 +132,7 @@ export const Login = () => {
     setIsForgotModalOpen(true);
   };
 
-  const handleForgotVerify = async (e) => {
+  const handleForgotRequestOtp = async (e) => {
     e.preventDefault();
     if (!forgotIdentifier.trim()) {
       setForgotError('Please enter your registered Email or Employee ID.');
@@ -95,19 +143,50 @@ export const Login = () => {
     setForgotError(null);
 
     try {
+      const res = await api.post('/auth/forgot-password/request', {
+        identifier: forgotIdentifier.trim(),
+        ...(companyCode.trim() ? { companyCode: companyCode.trim() } : {}),
+      });
+      setForgotInfoMessage(
+        res.data?.message || 'If an eligible account matches, a 6-digit verification code has been issued.'
+      );
+      setForgotStep(2);
+    } catch (err) {
+      if (err.response?.data?.code === 'COMPANY_CODE_REQUIRED') {
+        setRequiresCompanyCode(true);
+      }
+      setForgotError(err.response?.data?.message || 'Unable to process request. Please try again.');
+    } finally {
+      setIsForgotLoading(false);
+    }
+  };
+
+  const handleForgotVerify = async (e) => {
+    e.preventDefault();
+    if (!forgotIdentifier.trim() || !forgotOtp.trim()) {
+      setForgotError('Please enter your 6-digit verification code.');
+      return;
+    }
+
+    setIsForgotLoading(true);
+    setForgotError(null);
+
+    try {
       const res = await api.post('/auth/forgot-password/verify', {
         identifier: forgotIdentifier.trim(),
-        mobile: forgotMobile.trim(),
+        otp: forgotOtp.trim(),
+        ...(companyCode.trim() ? { companyCode: companyCode.trim() } : {}),
       });
 
-      if (res.data.success) {
+      if (res.data.success && res.data.resetToken) {
+        setForgotResetToken(res.data.resetToken);
         setVerifiedUser(res.data.user);
-        setForgotStep(2);
+        setForgotStep(3);
       } else {
         setForgotError(res.data.message || 'Verification failed.');
       }
     } catch (err) {
-      setForgotError(err.response?.data?.message || 'Account not found. Please verify details.');
+      setForgotError(err.response?.data?.message || 'Invalid or expired verification code.');
     } finally {
       setIsForgotLoading(false);
     }
@@ -115,8 +194,8 @@ export const Login = () => {
 
   const handleForgotReset = async (e) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      setForgotError('Password must be at least 6 characters.');
+    if (newPassword.length < 8) {
+      setForgotError('Password must be at least 8 characters.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -129,16 +208,15 @@ export const Login = () => {
 
     try {
       const res = await api.post('/auth/forgot-password/reset', {
-        identifier: forgotIdentifier.trim(),
+        resetToken: forgotResetToken,
         newPassword,
       });
 
       if (res.data.success) {
         setForgotSuccessMessage(res.data.message || 'Password updated successfully!');
-        setForgotStep(3);
-        // Pre-fill login fields
+        setForgotStep(4);
         setIdentifier(forgotIdentifier.trim());
-        setPassword(newPassword);
+        setPassword('');
         setTimeout(() => {
           setIsForgotModalOpen(false);
         }, 1800);
@@ -153,17 +231,42 @@ export const Login = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4 sm:p-6">
+    <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 relative">
+      {/* Language Switcher Pill */}
+      <button
+        type="button"
+        onClick={toggleLanguage}
+        className="fixed top-4 right-4 px-3 py-1.5 rounded-full bg-white border border-slate-200 shadow-xs text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5"
+      >
+        <Globe className="w-3.5 h-3.5 text-brand-600" />
+        <span>{language === 'hi' ? 'हिन्दी (EN)' : 'EN (हिन्दी)'}</span>
+      </button>
+
       <div className="w-full max-w-md">
         {/* Logo and Heading */}
-        <div className="text-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-700 to-indigo-600 flex items-center justify-center text-white mx-auto shadow-md mb-3">
-            <Building2 className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">AV HRMS</h1>
+        <div className="text-center mb-7">
+          {branding?.logoUrl ? (
+            <img
+              src={branding.logoUrl}
+              alt={branding.appName}
+              className="w-16 h-16 rounded-2xl object-contain bg-white p-1.5 mx-auto shadow-md border border-slate-200 mb-3"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white mx-auto shadow-md mb-3">
+              <Building2 className="w-7 h-7" />
+            </div>
+          )}
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {branding?.appName || t('brandDefault')}
+          </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Attendance & Shift Management Portal
+            {branding?.loginTagline || t('loginTaglineDefault')}
           </p>
+          {companyPreviewName && (
+            <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-100 text-brand-700">
+              {companyPreviewName} ({companyCode})
+            </span>
+          )}
         </div>
 
         {/* Login Box */}
@@ -177,8 +280,40 @@ export const Login = () => {
             )}
 
             <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold uppercase text-slate-600">
+                  {t('companyCodeOptional')}
+                </label>
+                {companyCode && (
+                  <button
+                    type="button"
+                    onClick={() => previewCompanyBranding(companyCode)}
+                    className="text-[11px] font-semibold text-brand-600 hover:underline"
+                  >
+                    Preview Branding
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                  <Hash className="w-4 h-4" />
+                </div>
+                <input
+                  type="text"
+                  value={companyCode}
+                  onChange={(e) => setCompanyCode(e.target.value.toUpperCase())}
+                  onBlur={() => previewCompanyBranding(companyCode)}
+                  placeholder="e.g. ACME (optional)"
+                  className={`w-full pl-10 pr-3.5 py-2 bg-slate-50 border rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:bg-white transition-all font-mono font-semibold ${
+                    requiresCompanyCode ? 'border-amber-400 ring-2 ring-amber-200' : 'border-slate-200'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
-                Email Address or Employee ID
+                {t('emailOrEmpId')}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -198,14 +333,14 @@ export const Login = () => {
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs font-semibold uppercase text-slate-600">
-                  Password
+                  {t('password')}
                 </label>
                 <button
                   type="button"
                   onClick={openForgotModal}
                   className="text-xs font-semibold text-brand-600 hover:text-brand-800 transition-colors"
                 >
-                  Forgot Password?
+                  {t('forgotPassword')}
                 </button>
               </div>
               <div className="relative">
@@ -238,9 +373,15 @@ export const Login = () => {
               icon={ArrowRight}
               className="w-full mt-2 shadow-brand-500/20 shadow-md"
             >
-              Sign In to Account
+              {t('signIn')}
             </Button>
           </form>
+
+          {branding?.showPoweredByGridNest !== false && (
+            <div className="mt-5 pt-4 border-t border-slate-100 text-center text-[11px] text-slate-400 font-medium">
+              {t('poweredByGridNest')}
+            </div>
+          )}
         </div>
       </div>
 
@@ -257,9 +398,10 @@ export const Login = () => {
                 <div>
                   <h3 className="font-bold text-slate-900 text-sm">Reset Password</h3>
                   <p className="text-[11px] text-slate-500">
-                    {forgotStep === 1 && 'Step 1 of 2: Verify Identity'}
-                    {forgotStep === 2 && 'Step 2 of 2: Create New Password'}
-                    {forgotStep === 3 && 'Password Reset Complete'}
+                    {forgotStep === 1 && 'Step 1 of 3: Request Verification Code'}
+                    {forgotStep === 2 && 'Step 2 of 3: Verify 6-Digit OTP'}
+                    {forgotStep === 3 && 'Step 3 of 3: Create New Password'}
+                    {forgotStep === 4 && 'Password Reset Complete'}
                   </p>
                 </div>
               </div>
@@ -281,9 +423,9 @@ export const Login = () => {
                 </div>
               )}
 
-              {/* Step 1: Verification Form */}
+              {/* Step 1: Request OTP */}
               {forgotStep === 1 && (
-                <form onSubmit={handleForgotVerify} className="space-y-4 text-xs">
+                <form onSubmit={handleForgotRequestOtp} className="space-y-4 text-xs">
                   <p className="text-slate-600 leading-relaxed">
                     Apna registered <strong>Email Address</strong> ya <strong>Employee ID</strong> (e.g. <code>EMP101</code>) enter karein:
                   </p>
@@ -307,40 +449,63 @@ export const Login = () => {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-semibold uppercase text-slate-600 mb-1">
-                      Registered Mobile Number (Verification)
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <Phone className="w-4 h-4" />
-                      </div>
-                      <input
-                        type="text"
-                        value={forgotMobile}
-                        onChange={(e) => setForgotMobile(e.target.value)}
-                        placeholder="Mobile number (or last 4 digits)"
-                        className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-500 font-medium"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      Security check: Mobile number check optional ya verification ke liye use hoga.
-                    </span>
-                  </div>
-
                   <div className="pt-2 flex justify-end gap-2">
                     <Button variant="outline" type="button" onClick={() => setIsForgotModalOpen(false)}>
                       Cancel
                     </Button>
                     <Button variant="primary" type="submit" isLoading={isForgotLoading}>
-                      Verify Account
+                      Send Verification Code
                     </Button>
                   </div>
                 </form>
               )}
 
-              {/* Step 2: Set New Password */}
-              {forgotStep === 2 && verifiedUser && (
+              {/* Step 2: Enter 6-Digit OTP */}
+              {forgotStep === 2 && (
+                <form onSubmit={handleForgotVerify} className="space-y-4 text-xs">
+                  {forgotInfoMessage && (
+                    <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-700">
+                      {forgotInfoMessage}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-semibold uppercase text-slate-600 mb-1">
+                      6-Digit Verification OTP *
+                    </label>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                        <KeyRound className="w-4 h-4" />
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={forgotOtp}
+                        onChange={(e) => setForgotOtp(e.target.value)}
+                        placeholder="Enter 6-digit OTP"
+                        className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-brand-500"
+                      />
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">
+                      Code 10 minutes mein expire ho jayega (dev/staging console mein check karein jab tak email/WhatsApp active ho).
+                    </span>
+                  </div>
+
+                  <div className="pt-2 flex justify-end gap-2">
+                    <Button variant="outline" type="button" onClick={() => setForgotStep(1)}>
+                      Back
+                    </Button>
+                    <Button variant="primary" type="submit" isLoading={isForgotLoading}>
+                      Verify OTP
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {/* Step 3: Set New Password */}
+              {forgotStep === 3 && verifiedUser && (
                 <form onSubmit={handleForgotReset} className="space-y-4 text-xs">
                   {/* Verified Profile Card */}
                   <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-3">
@@ -364,9 +529,10 @@ export const Login = () => {
                       <input
                         type={showNewPassword ? 'text' : 'password'}
                         required
+                        minLength={8}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Minimum 6 characters"
+                        placeholder="Minimum 8 characters"
                         className="w-full pl-9 pr-10 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-brand-500"
                       />
                       <button
@@ -390,6 +556,7 @@ export const Login = () => {
                       <input
                         type={showNewPassword ? 'text' : 'password'}
                         required
+                        minLength={8}
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Re-enter new password"
@@ -399,18 +566,18 @@ export const Login = () => {
                   </div>
 
                   <div className="pt-2 flex justify-end gap-2">
-                    <Button variant="outline" type="button" onClick={() => setForgotStep(1)}>
+                    <Button variant="outline" type="button" onClick={() => setForgotStep(2)}>
                       Back
                     </Button>
                     <Button variant="primary" type="submit" isLoading={isForgotLoading}>
-                      Set New Password & Login
+                      Set New Password
                     </Button>
                   </div>
                 </form>
               )}
 
-              {/* Step 3: Success Screen */}
-              {forgotStep === 3 && (
+              {/* Step 4: Success Screen */}
+              {forgotStep === 4 && (
                 <div className="py-6 text-center space-y-3">
                   <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
                     <CheckCircle2 className="w-7 h-7" />

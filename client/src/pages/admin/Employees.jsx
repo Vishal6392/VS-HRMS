@@ -27,10 +27,107 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formatters';
 
+const EmployeeWorkMetadataFields = ({
+  formData,
+  setFormData,
+  locations = [],
+  employees = [],
+  excludeId = null,
+}) => (
+  <>
+    <div>
+      <label className="block font-semibold uppercase text-slate-600 mb-1">
+        Primary Work Location
+      </label>
+      <select
+        value={formData.primaryLocationId || ''}
+        onChange={(e) => setFormData({ ...formData, primaryLocationId: e.target.value })}
+        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+      >
+        <option value="">— Optional / Unassigned —</option>
+        {locations.map((loc) => (
+          <option key={loc._id} value={loc._id}>
+            {loc.locationName} ({loc.locationType})
+          </option>
+        ))}
+      </select>
+    </div>
+
+    <div>
+      <label className="block font-semibold uppercase text-slate-600 mb-1">
+        Staff Pay Type
+      </label>
+      <select
+        value={formData.staffType || 'MONTHLY'}
+        onChange={(e) => setFormData({ ...formData, staffType: e.target.value })}
+        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+      >
+        <option value="MONTHLY">MONTHLY (Salaried)</option>
+        <option value="DAILY">DAILY (Daily Wage)</option>
+        <option value="HOURLY">HOURLY (Hourly)</option>
+      </select>
+    </div>
+
+    <div>
+      <label className="block font-semibold uppercase text-slate-600 mb-1">
+        Reporting Manager (Profile)
+      </label>
+      <select
+        value={formData.reportingManagerId || ''}
+        onChange={(e) => {
+          const mgr = employees.find((item) => String(item._id) === e.target.value);
+          setFormData({
+            ...formData,
+            reportingManagerId: e.target.value,
+            reportingManager: mgr ? mgr.fullName : formData.reportingManager,
+          });
+        }}
+        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+      >
+        <option value="">— Optional / Text Only —</option>
+        {employees
+          .filter((item) => !excludeId || String(item._id) !== String(excludeId))
+          .map((item) => (
+            <option key={item._id} value={item._id}>
+              {item.fullName} ({item.employeeId})
+            </option>
+          ))}
+      </select>
+    </div>
+
+    <div>
+      <label className="block font-semibold uppercase text-slate-600 mb-1">
+        Biometric Device User ID
+      </label>
+      <input
+        type="text"
+        placeholder="e.g. 1042 (optional)"
+        value={formData.biometricUserId || ''}
+        onChange={(e) => setFormData({ ...formData, biometricUserId: e.target.value })}
+        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
+      />
+    </div>
+
+    <div>
+      <label className="block font-semibold uppercase text-slate-600 mb-1">
+        WhatsApp Number (Optional)
+      </label>
+      <input
+        type="text"
+        placeholder="+91 98765 00000"
+        value={formData.whatsappNumber || ''}
+        onChange={(e) => setFormData({ ...formData, whatsappNumber: e.target.value })}
+        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+      />
+    </div>
+  </>
+);
+
 export const Employees = () => {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, isOwnerOrHR } = useAuth();
   const [employees, setEmployees] = useState([]);
   const [shifts, setShifts] = useState([]);
+  const [locations, setLocations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -44,7 +141,7 @@ export const Employees = () => {
   const [deleteTargetEmp, setDeleteTargetEmp] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [passwordTargetEmp, setPasswordTargetEmp] = useState(null);
-  const [targetNewPassword, setTargetNewPassword] = useState('Password@123');
+  const [targetNewPassword, setTargetNewPassword] = useState('');
   const [passwordSuccessMsg, setPasswordSuccessMsg] = useState(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [currentEmployee, setCurrentEmployee] = useState(null);
@@ -73,13 +170,18 @@ export const Employees = () => {
     employeeId: '',
     fullName: '',
     mobile: '',
+    whatsappNumber: '',
     email: '',
     department: 'Engineering',
     designation: '',
+    staffType: 'MONTHLY',
     joiningDate: new Date().toISOString().split('T')[0],
     reportingManager: '',
+    reportingManagerId: '',
+    primaryLocationId: '',
+    biometricUserId: '',
     assignedShift: '',
-    password: 'Password@123',
+    password: '',
     attendanceLocationPolicy: 'ASSIGNED_LOCATIONS',
   };
   const [formData, setFormData] = useState(initialForm);
@@ -87,16 +189,22 @@ export const Employees = () => {
   const fetchEmployees = async () => {
     setIsLoading(true);
     try {
-      const res = await api.get('/employees');
+      const [res, shiftRes, locRes] = await Promise.all([
+        api.get('/employees'),
+        api.get('/shifts?activeOnly=true'),
+        api.get('/locations?status=ACTIVE'),
+      ]);
       if (res.data.success) {
         setEmployees(res.data.data);
       }
-      const shiftRes = await api.get('/shifts?activeOnly=true');
       if (shiftRes.data.success) {
         setShifts(shiftRes.data.data);
         if (shiftRes.data.data.length > 0 && !formData.assignedShift) {
           setFormData((prev) => ({ ...prev, assignedShift: shiftRes.data.data[0]._id }));
         }
+      }
+      if (locRes.data.success) {
+        setLocations(locRes.data.data || []);
       }
     } catch (err) {
       console.error('Failed to load employees or shifts:', err);
@@ -134,10 +242,15 @@ export const Employees = () => {
       fullName: emp.fullName,
       email: emp.email || '',
       mobile: emp.mobile,
+      whatsappNumber: emp.whatsappNumber || '',
       department: emp.department,
       designation: emp.designation,
+      staffType: emp.staffType || 'MONTHLY',
       joiningDate: emp.joiningDate ? emp.joiningDate.split('T')[0] : '',
       reportingManager: emp.reportingManager || '',
+      reportingManagerId: emp.reportingManagerId?._id || emp.reportingManagerId || '',
+      primaryLocationId: emp.primaryLocationId?._id || emp.primaryLocationId || '',
+      biometricUserId: emp.biometricUserId || '',
       assignedShift: emp.assignedShift?._id || emp.assignedShift || '',
       attendanceLocationPolicy: emp.attendanceLocationPolicy || 'ASSIGNED_LOCATIONS',
     });
@@ -312,7 +425,7 @@ export const Employees = () => {
 
   const handleOpenResetPassword = (emp) => {
     setPasswordTargetEmp(emp);
-    setTargetNewPassword('Password@123');
+    setTargetNewPassword('');
     setPasswordSuccessMsg(null);
     setFormError(null);
     setIsPasswordModalOpen(true);
@@ -369,21 +482,23 @@ export const Employees = () => {
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          icon={UserPlus}
-          onClick={() => {
-            setFormData({
-              ...initialForm,
-              assignedShift: shifts[0]?._id || '',
-              employeeId: `EMP${Math.floor(100 + Math.random() * 900)}`,
-            });
-            setIsAddModalOpen(true);
-          }}
-          className="self-start sm:self-auto shadow-sm"
-        >
-          Add New Employee
-        </Button>
+        {isOwnerOrHR && (
+          <Button
+            variant="primary"
+            icon={UserPlus}
+            onClick={() => {
+              setFormData({
+                ...initialForm,
+                assignedShift: shifts[0]?._id || '',
+                employeeId: `EMP${Math.floor(100 + Math.random() * 900)}`,
+              });
+              setIsAddModalOpen(true);
+            }}
+            className="self-start sm:self-auto shadow-sm"
+          >
+            Add New Employee
+          </Button>
+        )}
       </div>
 
       {/* Main Table Card */}
@@ -565,8 +680,8 @@ export const Employees = () => {
                           )}
                         </button>
 
-                        {/* Delete Button (Protected from deleting SuperAdmin) */}
-                        {emp.employeeId !== 'ADM001' && emp.email !== 'admin@hrms.local' && (
+                        {/* Delete Button (Protected to Owner / HR Admin & excludes Admin accounts) */}
+                        {isOwnerOrHR && emp.employeeId !== 'ADM001' && emp.email !== 'admin@hrms.local' && (
                           <button
                             type="button"
                             onClick={() => handleOpenDelete(emp)}
@@ -726,11 +841,13 @@ export const Employees = () => {
 
             <div>
               <label className="block font-semibold uppercase text-slate-600 mb-1">
-                Initial Account Password *
+                Temporary Account Password *
               </label>
               <input
                 type="text"
                 required
+                minLength={8}
+                placeholder="Min 8 characters (employee sets new on login)"
                 value={formData.password}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
@@ -752,6 +869,13 @@ export const Employees = () => {
                 <option value="ANYWHERE">ANYWHERE (Exempt / Bypass Geofence)</option>
               </select>
             </div>
+
+            <EmployeeWorkMetadataFields
+              formData={formData}
+              setFormData={setFormData}
+              locations={locations}
+              employees={employees}
+            />
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
@@ -891,6 +1015,14 @@ export const Employees = () => {
                 <option value="ANYWHERE">ANYWHERE (Exempt / Bypass Geofence)</option>
               </select>
             </div>
+
+            <EmployeeWorkMetadataFields
+              formData={formData}
+              setFormData={setFormData}
+              locations={locations}
+              employees={employees}
+              excludeId={currentEmployee?._id}
+            />
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
@@ -943,12 +1075,14 @@ export const Employees = () => {
                 <input
                   type="text"
                   required
+                  minLength={8}
+                  placeholder="Minimum 8 characters"
                   value={targetNewPassword}
                   onChange={(e) => setTargetNewPassword(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono text-sm font-semibold text-slate-800"
                 />
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Employee is password se apne email ya ID ke through login kar payega.
+                  Employee ko next login par yeh temporary password change karna hoga.
                 </span>
               </div>
 

@@ -5,6 +5,8 @@ import Holiday from '../models/Holiday.js';
 import WeeklyOffRule from '../models/WeeklyOffRule.js';
 import AttendanceSummary from '../models/AttendanceSummary.js';
 import { logAudit } from '../services/auditService.js';
+import { escapeRegex } from '../utils/regex.js';
+import { assertMonthOpen, assertDatesMonthsOpen } from '../utils/monthLockGuard.js';
 import {
   getDayOfWeekFromYMD,
   getDayNameFromYMD,
@@ -13,6 +15,32 @@ import {
   resolveDayAttendance,
   loadRosterContext,
 } from '../services/rosterEngine.js';
+import {
+  getScopedEmployeeIdsForAreaManager,
+  isEmployeeInScope,
+} from '../middleware/tenantScope.js';
+
+const resolveScopedActiveEmployees = async (req, { employeeIds = [], department } = {}) => {
+  const query = { tenantId: req.tenantId, employmentStatus: 'ACTIVE' };
+  const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+
+  if (employeeIds.length > 0) {
+    if (scopedIds !== null) {
+      const allowedSet = new Set(scopedIds);
+      query._id = { $in: employeeIds.filter((id) => allowedSet.has(String(id))) };
+    } else {
+      query._id = { $in: employeeIds };
+    }
+  } else if (scopedIds !== null) {
+    query._id = { $in: scopedIds };
+  }
+
+  if (department && employeeIds.length === 0) {
+    query.department = department;
+  }
+
+  return Employee.find(query);
+};
 
 // ==========================================
 // 1. ROSTER CRUD & SEARCH
@@ -21,23 +49,32 @@ import {
 export const getRosters = async (req, res) => {
   try {
     const { startDate, endDate, month, year, department, employeeId, shiftId, rosterStatus } = req.query;
-    const filter = {};
+    const filter = { tenantId: req.tenantId };
 
     if (startDate && endDate) {
       filter.date = { $gte: startDate, $lte: endDate };
     } else if (year && month) {
       const monthPad = String(month).padStart(2, '0');
-      filter.date = { $regex: new RegExp(`^${year}-${monthPad}`) };
+      filter.date = { $regex: new RegExp(`^${escapeRegex(year)}-${escapeRegex(monthPad)}`) };
     }
 
     if (rosterStatus) filter.rosterStatus = rosterStatus;
     if (shiftId) filter.shift = shiftId;
 
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+
     if (employeeId) {
+      if (scopedIds !== null && !scopedIds.includes(String(employeeId))) {
+        return res.json({ success: true, count: 0, data: [] });
+      }
       filter.employee = employeeId;
     } else if (department) {
-      const empsInDept = await Employee.find({ department }).select('_id');
+      const deptFilter = { tenantId: req.tenantId, department };
+      if (scopedIds !== null) deptFilter._id = { $in: scopedIds };
+      const empsInDept = await Employee.find(deptFilter).select('_id');
       filter.employee = { $in: empsInDept.map((e) => e._id) };
+    } else if (scopedIds !== null) {
+      filter.employee = { $in: scopedIds };
     }
 
     const rosters = await ShiftRoster.find(filter)
@@ -69,15 +106,23 @@ export const getMonthlyGrid = async (req, res) => {
     const startDate = `${targetYear}-${monthPad}-01`;
     const endDate = `${targetYear}-${monthPad}-${String(daysInMonth).padStart(2, '0')}`;
 
-    // Filter active employees (excluding system SuperAdmin profile if detached)
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    const adminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
     const empFilter = {
+      tenantId: req.tenantId,
       employmentStatus: 'ACTIVE',
       employeeId: { $ne: 'ADM001' },
-      email: { $ne: adminEmail },
+      ...(adminEmail ? { email: { $ne: adminEmail } } : {}),
     };
     if (department) empFilter.department = department;
-    if (employeeId) empFilter._id = employeeId;
+    if (employeeId) {
+      if (scopedIds !== null && !scopedIds.includes(String(employeeId))) {
+        return res.json({ success: true, year: targetYear, month: targetMonth, daysInMonth, days: [], rows: [] });
+      }
+      empFilter._id = employeeId;
+    } else if (scopedIds !== null) {
+      empFilter._id = { $in: scopedIds };
+    }
 
     const employees = await Employee.find(empFilter)
       .populate('assignedShift')
@@ -85,10 +130,11 @@ export const getMonthlyGrid = async (req, res) => {
 
     const employeeIds = employees.map((e) => e._id);
 
-    // Bulk fetch Roster Context and actual AttendanceSummaries
+    // Bulk fetch Roster Context and actual AttendanceSummaries inside tenant
     const [context, summaries] = await Promise.all([
-      loadRosterContext({ startDate, endDate, employeeIds }),
+      loadRosterContext({ startDate, endDate, employeeIds, tenantId: req.tenantId }),
       AttendanceSummary.find({
+        tenantId: req.tenantId,
         attendanceDate: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
       }).populate('shift'),
@@ -227,15 +273,20 @@ export const createOrUpdateRoster = async (req, res) => {
       });
     }
 
-    const employee = await Employee.findById(employeeId);
+    await assertMonthOpen(date, req.tenantId, 'modify shift roster');
+
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
     }
 
     let shift = null;
     if (rosterStatus === 'WORKING') {
       const shiftRef = shiftId || employee.assignedShift;
-      shift = await Shift.findById(shiftRef);
+      shift = await Shift.findOne({ _id: shiftRef, tenantId: req.tenantId });
       if (!shift) {
         return res.status(400).json({
           success: false,
@@ -244,7 +295,7 @@ export const createOrUpdateRoster = async (req, res) => {
       }
     }
 
-    let roster = await ShiftRoster.findOne({ employee: employee._id, date });
+    let roster = await ShiftRoster.findOne({ tenantId: req.tenantId, employee: employee._id, date });
     const isNew = !roster;
     const beforeValue = roster ? roster.toObject() : null;
 
@@ -257,6 +308,7 @@ export const createOrUpdateRoster = async (req, res) => {
       await roster.save();
     } else {
       roster = await ShiftRoster.create({
+        tenantId: req.tenantId,
         employee: employee._id,
         employeeId: employee.employeeId,
         date,
@@ -290,7 +342,7 @@ export const createOrUpdateRoster = async (req, res) => {
       data: populated,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -314,23 +366,17 @@ export const bulkCreateRoster = async (req, res) => {
       });
     }
 
-    let targetEmployees = [];
-    if (employeeIds.length > 0) {
-      targetEmployees = await Employee.find({ _id: { $in: employeeIds }, employmentStatus: 'ACTIVE' });
-    } else if (department) {
-      targetEmployees = await Employee.find({ department, employmentStatus: 'ACTIVE' });
-    } else {
-      targetEmployees = await Employee.find({ employmentStatus: 'ACTIVE' });
-    }
+    const targetEmployees = await resolveScopedActiveEmployees(req, { employeeIds, department });
 
     if (targetEmployees.length === 0) {
       return res.status(400).json({ success: false, message: 'No matching active employees selected.' });
     }
 
     let shift = null;
-    if (rosterStatus === 'WORKING') {
-      if (shiftId) {
-        shift = await Shift.findById(shiftId);
+    if (rosterStatus === 'WORKING' && shiftId) {
+      shift = await Shift.findOne({ _id: shiftId, tenantId: req.tenantId });
+      if (!shift) {
+        return res.status(400).json({ success: false, message: 'Selected shift does not belong to this company.' });
       }
     }
 
@@ -344,6 +390,8 @@ export const bulkCreateRoster = async (req, res) => {
       current.setUTCDate(current.getUTCDate() + 1);
     }
 
+    await assertDatesMonthsOpen(dates, req.tenantId, 'bulk-assign shift roster');
+
     const bulkOps = [];
     for (const emp of targetEmployees) {
       const activeShiftId = shift ? shift._id : (rosterStatus === 'WORKING' ? emp.assignedShift : null);
@@ -351,9 +399,10 @@ export const bulkCreateRoster = async (req, res) => {
       for (const d of dates) {
         bulkOps.push({
           updateOne: {
-            filter: { employee: emp._id, date: d },
+            filter: { tenantId: req.tenantId, employee: emp._id, date: d },
             update: {
               $set: {
+                tenantId: req.tenantId,
                 employeeId: emp.employeeId,
                 shift: activeShiftId,
                 rosterStatus,
@@ -387,7 +436,7 @@ export const bulkCreateRoster = async (req, res) => {
       result,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -402,14 +451,7 @@ export const copyWeekRoster = async (req, res) => {
       });
     }
 
-    let targetEmployees = [];
-    if (employeeIds.length > 0) {
-      targetEmployees = await Employee.find({ _id: { $in: employeeIds }, employmentStatus: 'ACTIVE' });
-    } else if (department) {
-      targetEmployees = await Employee.find({ department, employmentStatus: 'ACTIVE' });
-    } else {
-      targetEmployees = await Employee.find({ employmentStatus: 'ACTIVE' });
-    }
+    const targetEmployees = await resolveScopedActiveEmployees(req, { employeeIds, department });
 
     if (targetEmployees.length === 0) {
       return res.status(400).json({ success: false, message: 'No matching active employees selected.' });
@@ -428,8 +470,11 @@ export const copyWeekRoster = async (req, res) => {
       targetDates.push(t.toISOString().split('T')[0]);
     }
 
+    await assertDatesMonthsOpen(targetDates, req.tenantId, 'copy week roster');
+
     const empIdList = targetEmployees.map((e) => e._id);
     const sourceRosters = await ShiftRoster.find({
+      tenantId: req.tenantId,
       employee: { $in: empIdList },
       date: { $in: sourceDates },
     });
@@ -449,9 +494,10 @@ export const copyWeekRoster = async (req, res) => {
         if (srcRoster) {
           bulkOps.push({
             updateOne: {
-              filter: { employee: emp._id, date: tDate },
+              filter: { tenantId: req.tenantId, employee: emp._id, date: tDate },
               update: {
                 $set: {
+                  tenantId: req.tenantId,
                   employeeId: emp.employeeId,
                   shift: srcRoster.shift,
                   rosterStatus: srcRoster.rosterStatus,
@@ -492,7 +538,7 @@ export const copyWeekRoster = async (req, res) => {
       message: `Successfully copied week schedule to week of ${targetStartDate} (${bulkOps.length} entries assigned).`,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -507,15 +553,21 @@ export const createCompOff = async (req, res) => {
       });
     }
 
-    const employee = await Employee.findById(employeeId);
+    await assertDatesMonthsOpen([workedDate, offDate], req.tenantId, 'assign compensatory off');
+
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
+    }
 
     // 1. Ensure workedDate is set to WORKING if not already
-    let workedRoster = await ShiftRoster.findOne({ employee: employee._id, date: workedDate });
+    let workedRoster = await ShiftRoster.findOne({ tenantId: req.tenantId, employee: employee._id, date: workedDate });
     if (!workedRoster) {
       await ShiftRoster.create({
+        tenantId: req.tenantId,
         employee: employee._id,
         employeeId: employee.employeeId,
         date: workedDate,
@@ -529,7 +581,7 @@ export const createCompOff = async (req, res) => {
     }
 
     // 2. Set offDate as COMP_OFF linked to workedDate
-    let offRoster = await ShiftRoster.findOne({ employee: employee._id, date: offDate });
+    let offRoster = await ShiftRoster.findOne({ tenantId: req.tenantId, employee: employee._id, date: offDate });
     if (offRoster) {
       offRoster.shift = null;
       offRoster.rosterStatus = 'COMP_OFF';
@@ -540,6 +592,7 @@ export const createCompOff = async (req, res) => {
       await offRoster.save();
     } else {
       offRoster = await ShiftRoster.create({
+        tenantId: req.tenantId,
         employee: employee._id,
         employeeId: employee.employeeId,
         date: offDate,
@@ -569,16 +622,22 @@ export const createCompOff = async (req, res) => {
       data: offRoster,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
 export const deleteRoster = async (req, res) => {
   try {
-    const roster = await ShiftRoster.findById(req.params.id).populate('employee', 'fullName employeeId');
+    const roster = await ShiftRoster.findOne({ _id: req.params.id, tenantId: req.tenantId })
+      .populate('employee', 'fullName employeeId tenantId primaryLocationId');
     if (!roster) {
       return res.status(404).json({ success: false, message: 'Roster entry not found.' });
     }
+    if (roster.employee && !(await isEmployeeInScope(req, roster.employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
+    }
+
+    await assertMonthOpen(roster.date, req.tenantId, 'delete roster entry');
 
     const empName = roster.employee?.fullName || 'Employee';
     const date = roster.date;
@@ -600,16 +659,19 @@ export const deleteRoster = async (req, res) => {
       message: `Roster entry removed for ${empName} on ${date}. Reverted to default schedule.`,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
 export const getMyRoster = async (req, res) => {
   try {
     const empId = req.user.employee?._id || req.user.employee;
-    let employee = empId ? await Employee.findById(empId).populate('assignedShift') : null;
+    let employee = empId
+      ? await Employee.findOne({ _id: empId, tenantId: req.tenantId }).populate('assignedShift')
+      : null;
     if (!employee) {
       employee = await Employee.findOne({
+        tenantId: req.tenantId,
         $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
       }).populate('assignedShift');
     }
@@ -636,6 +698,7 @@ export const getMyRoster = async (req, res) => {
       startDate,
       endDate,
       employeeIds: [employee._id],
+      tenantId: req.tenantId,
     });
 
     const upcoming = nextDates.map((dateStr) => {
@@ -687,10 +750,10 @@ export const getMyRoster = async (req, res) => {
 export const getHolidays = async (req, res) => {
   try {
     const { year, status } = req.query;
-    const filter = {};
+    const filter = { tenantId: req.tenantId };
 
     if (year) {
-      filter.date = { $regex: new RegExp(`^${year}-`) };
+      filter.date = { $regex: new RegExp(`^${escapeRegex(year)}-`) };
     }
     if (status) {
       filter.status = status;
@@ -718,12 +781,15 @@ export const createHoliday = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Holiday Name and Date are required.' });
     }
 
-    const existing = await Holiday.findOne({ date });
+    await assertMonthOpen(date, req.tenantId, 'create holiday');
+
+    const existing = await Holiday.findOne({ tenantId: req.tenantId, date });
     if (existing) {
       return res.status(400).json({ success: false, message: `A holiday (${existing.holidayName}) already exists on ${date}.` });
     }
 
     const holiday = await Holiday.create({
+      tenantId: req.tenantId,
       holidayName: holidayName.trim(),
       date,
       type,
@@ -749,16 +815,18 @@ export const createHoliday = async (req, res) => {
       data: holiday,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
 export const updateHoliday = async (req, res) => {
   try {
-    const holiday = await Holiday.findById(req.params.id);
+    const holiday = await Holiday.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!holiday) {
       return res.status(404).json({ success: false, message: 'Holiday not found.' });
     }
+
+    await assertDatesMonthsOpen([holiday.date, req.body.date].filter(Boolean), req.tenantId, 'update holiday');
 
     const beforeValue = holiday.toObject();
 
@@ -788,16 +856,18 @@ export const updateHoliday = async (req, res) => {
       data: holiday,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
 export const deleteHoliday = async (req, res) => {
   try {
-    const holiday = await Holiday.findById(req.params.id);
+    const holiday = await Holiday.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!holiday) {
       return res.status(404).json({ success: false, message: 'Holiday not found.' });
     }
+
+    await assertMonthOpen(holiday.date, req.tenantId, 'delete holiday');
 
     const name = holiday.holidayName;
     const date = holiday.date;
@@ -818,7 +888,7 @@ export const deleteHoliday = async (req, res) => {
       message: `Holiday '${name}' deleted successfully.`,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -828,7 +898,7 @@ export const deleteHoliday = async (req, res) => {
 
 export const getWeeklyOffRules = async (req, res) => {
   try {
-    const rules = await WeeklyOffRule.find().sort({ department: 1 });
+    const rules = await WeeklyOffRule.find({ tenantId: req.tenantId }).sort({ department: 1 });
     res.json({ success: true, count: rules.length, data: rules });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -850,7 +920,7 @@ export const updateWeeklyOffRule = async (req, res) => {
       });
     }
 
-    let rule = await WeeklyOffRule.findOne({ department: department.trim() });
+    let rule = await WeeklyOffRule.findOne({ tenantId: req.tenantId, department: department.trim() });
     const isNew = !rule;
     const beforeValue = rule ? rule.toObject() : null;
 
@@ -861,6 +931,7 @@ export const updateWeeklyOffRule = async (req, res) => {
       await rule.save();
     } else {
       rule = await WeeklyOffRule.create({
+        tenantId: req.tenantId,
         department: department.trim(),
         days,
         description: description.trim(),
@@ -893,9 +964,12 @@ export const updateWeeklyOffRule = async (req, res) => {
 export const updateEmployeeWeeklyOff = async (req, res) => {
   try {
     const { weeklyOffDays } = req.body; // e.g. [0] for Sunday, or [0, 6] for Sat+Sun, or null to revert
-    const employee = await Employee.findById(req.params.employeeId);
+    const employee = await Employee.findOne({ _id: req.params.employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
     }
 
     if (weeklyOffDays !== null && (!Array.isArray(weeklyOffDays) || weeklyOffDays.some((d) => d < 0 || d > 6))) {

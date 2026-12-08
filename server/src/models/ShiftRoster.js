@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const shiftRosterSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     employee: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Employee',
@@ -63,9 +69,9 @@ const shiftRosterSchema = new mongoose.Schema(
   }
 );
 
-// Enforce unique roster entry per employee per calendar date
-shiftRosterSchema.index({ employee: 1, date: 1 }, { unique: true });
-shiftRosterSchema.index({ date: 1, rosterStatus: 1 });
-shiftRosterSchema.index({ employeeId: 1, date: 1 });
+// Enforce unique roster entry per tenant + employee per calendar date
+shiftRosterSchema.index({ tenantId: 1, employee: 1, date: 1 }, { unique: true });
+shiftRosterSchema.index({ tenantId: 1, date: 1, rosterStatus: 1 });
+shiftRosterSchema.index({ tenantId: 1, employeeId: 1, date: 1 });
 
 export default mongoose.model('ShiftRoster', shiftRosterSchema);

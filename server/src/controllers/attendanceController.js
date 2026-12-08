@@ -1,30 +1,57 @@
+import jwt from 'jsonwebtoken';
 import AttendanceEvent from '../models/AttendanceEvent.js';
 import AttendanceSummary from '../models/AttendanceSummary.js';
 import Employee from '../models/Employee.js';
 import Shift from '../models/Shift.js';
+import Location from '../models/Location.js';
+import EmployeeLocationAssignment from '../models/EmployeeLocationAssignment.js';
+import { getJwtSecret } from '../config/securityConfig.js';
 import {
   getShiftDateForPunch,
-  calculateAttendanceSummary,
   getLocalDateYMD,
 } from '../services/attendanceEngine.js';
 import { logAudit } from '../services/auditService.js';
-import { validateEmployeeGeofence } from '../utils/geofence.js';
+import { calculateDistanceInMeters, validateEmployeeGeofence } from '../utils/geofence.js';
+import { assertMonthOpen } from '../utils/monthLockGuard.js';
 import {
   loadRosterContext,
   resolveExpectedSchedule,
 } from '../services/rosterEngine.js';
+import {
+  resolveOperativeShiftForPunch,
+  recordValidatedPunch,
+} from '../services/attendancePunchService.js';
+import {
+  COMPANY_ADMIN_ROLES,
+  getScopedEmployeeIdsForAreaManager,
+  isEmployeeInScope,
+} from '../middleware/tenantScope.js';
+
+const resolveRequestEmployee = async (req, { populateShift = false } = {}) => {
+  const empId = req.user.employee?._id || req.user.employee;
+  let query = empId
+    ? Employee.findOne({ _id: empId, tenantId: req.tenantId })
+    : null;
+
+  if (query && populateShift) query = query.populate('assignedShift');
+  let employee = query ? await query : null;
+
+  if (!employee) {
+    let fallbackQuery = Employee.findOne({
+      tenantId: req.tenantId,
+      $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
+    });
+    if (populateShift) fallbackQuery = fallbackQuery.populate('assignedShift');
+    employee = await fallbackQuery;
+  }
+
+  return employee;
+};
 
 export const checkPunchLocation = async (req, res) => {
   try {
     const { latitude, longitude, accuracy } = req.body;
-
-    const empId = req.user.employee?._id || req.user.employee;
-    let employee = empId ? await Employee.findById(empId) : null;
-    if (!employee) {
-      employee = await Employee.findOne({
-        $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
-      });
-    }
+    const employee = await resolveRequestEmployee(req);
 
     if (!employee) {
       return res.status(400).json({
@@ -52,7 +79,7 @@ export const checkPunchLocation = async (req, res) => {
 
 export const punchAttendance = async (req, res) => {
   try {
-    const { eventType, latitude, longitude, accuracy, photoUrl, breakType = 'LUNCH', notes = '' } = req.body;
+    const { eventType, latitude, longitude, accuracy, photoUrl = '', breakType = 'LUNCH', notes = '' } = req.body;
 
     if (!eventType || !['CHECK_IN', 'BREAK_START', 'BREAK_END', 'CHECK_OUT'].includes(eventType)) {
       return res.status(400).json({ success: false, message: 'Invalid or missing attendance event type.' });
@@ -65,8 +92,9 @@ export const punchAttendance = async (req, res) => {
       });
     }
 
-    // Photo verification is strictly required for CHECK_IN and CHECK_OUT only (breaks do not require selfie)
-    const requiresPhoto = eventType === 'CHECK_IN' || eventType === 'CHECK_OUT';
+    const requiresPhoto =
+      (eventType === 'CHECK_IN' || eventType === 'CHECK_OUT') &&
+      req.features?.selfieVerification !== false;
     if (requiresPhoto && (!photoUrl || photoUrl.trim() === '')) {
       return res.status(400).json({
         success: false,
@@ -74,14 +102,7 @@ export const punchAttendance = async (req, res) => {
       });
     }
 
-    // Get current employee (supports employee account or admin acting as employee)
-    const empId = req.user.employee?._id || req.user.employee;
-    let employee = empId ? await Employee.findById(empId).populate('assignedShift') : null;
-    if (!employee) {
-      employee = await Employee.findOne({
-        $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
-      }).populate('assignedShift');
-    }
+    const employee = await resolveRequestEmployee(req, { populateShift: true });
 
     if (!employee) {
       return res.status(400).json({ success: false, message: 'Employee profile not associated with this user.' });
@@ -92,201 +113,288 @@ export const punchAttendance = async (req, res) => {
     }
 
     const punchNow = new Date();
-    const punchDateStr = getLocalDateYMD(punchNow);
-
-    // Resolve operative shift from Shift Roster if scheduled
-    const rosterCtx = await loadRosterContext({
-      startDate: punchDateStr,
-      endDate: punchDateStr,
-      employeeIds: [employee._id],
-    });
-
-    const expected = resolveExpectedSchedule({
-      employee,
-      dateStr: punchDateStr,
-      rostersMap: rosterCtx.rostersMap,
-      holidaysMap: rosterCtx.holidaysMap,
-      departmentRuleMap: rosterCtx.departmentRuleMap,
-    });
-
-    const shift = expected.shift || employee.assignedShift;
+    const { shift } = await resolveOperativeShiftForPunch({ employee, punchDate: punchNow });
     if (!shift) {
       return res.status(400).json({ success: false, message: 'No shift assigned to employee. Contact HR.' });
     }
 
-    // -------------------------------------------------------------
-    // STRICT BACKEND GEOFENCE VALIDATION
-    // Independent distance calculation (Haversine) & GPS accuracy check
-    // -------------------------------------------------------------
-    const geofenceResult = await validateEmployeeGeofence({
-      employee,
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      accuracy: Number(accuracy) || 0,
-      punchDate: punchNow,
-    });
+    let geofenceResult = {
+      allowed: true,
+      geofenceStatus: 'BYPASSED',
+      distance: 0,
+      matchedLocation: null,
+      matchedLocationName: '',
+    };
 
-    if (!geofenceResult.allowed) {
-      await logAudit({
-        req,
-        action: 'GEOFENCE_ATTENDANCE_BLOCKED',
-        targetModel: 'AttendanceEvent',
-        targetIdentifier: `${employee.fullName} (${eventType})`,
-        details: `Blocked ${eventType} attempt: ${geofenceResult.message}`,
-        afterValue: {
-          employeeId: employee.employeeId,
-          eventType,
-          latitude: Number(latitude),
-          longitude: Number(longitude),
-          accuracy: Number(accuracy) || 0,
-          reason: geofenceResult.reason,
-          nearestLocation: geofenceResult.nearestLocation?.locationName || null,
-          distance: geofenceResult.distance || null,
-          allowedRadius: geofenceResult.allowedRadius || null,
-          outsideMeters: geofenceResult.outsideMeters || null,
-        },
+    if (req.features?.geofenceVerification !== false) {
+      geofenceResult = await validateEmployeeGeofence({
+        employee,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        accuracy: Number(accuracy) || 0,
+        punchDate: punchNow,
       });
 
-      return res.status(400).json({
-        success: false,
-        geofenceBlocked: true,
-        reason: geofenceResult.reason,
-        message: geofenceResult.message,
-        details: geofenceResult,
-      });
-    }
-    const attendanceDate = getShiftDateForPunch(punchNow, shift);
+      if (!geofenceResult.allowed) {
+        await logAudit({
+          req,
+          action: 'GEOFENCE_ATTENDANCE_BLOCKED',
+          targetModel: 'AttendanceEvent',
+          targetIdentifier: `${employee.fullName} (${eventType})`,
+          details: `Blocked ${eventType} attempt: ${geofenceResult.message}`,
+          afterValue: {
+            employeeId: employee.employeeId,
+            eventType,
+            latitude: Number(latitude),
+            longitude: Number(longitude),
+            accuracy: Number(accuracy) || 0,
+            reason: geofenceResult.reason,
+            nearestLocation: geofenceResult.nearestLocation?.locationName || null,
+            distance: geofenceResult.distance || null,
+            allowedRadius: geofenceResult.allowedRadius || null,
+            outsideMeters: geofenceResult.outsideMeters || null,
+          },
+        });
 
-    // Fetch existing summary and events for today's shift
-    let summary = await AttendanceSummary.findOne({
-      employee: employee._id,
-      attendanceDate,
-    }).populate('events');
-
-    const existingEvents = summary?.events || [];
-    const sortedEvents = [...existingEvents].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const lastEvent = sortedEvents.length > 0 ? sortedEvents[sortedEvents.length - 1] : null;
-
-    // Strict state sequence enforcement
-    if (eventType === 'CHECK_IN') {
-      if (lastEvent) {
-        if (lastEvent.eventType === 'CHECK_IN' || lastEvent.eventType === 'BREAK_END') {
-          return res.status(400).json({ success: false, message: 'You have already checked in for this shift.' });
-        }
-        if (lastEvent.eventType === 'BREAK_START') {
-          return res.status(400).json({ success: false, message: 'You are currently on a break. Please end break first.' });
-        }
-        if (lastEvent.eventType === 'CHECK_OUT') {
-          // If shift is SPLIT, check if second segment is allowed
-          if (shift.shiftType === 'SPLIT') {
-            const checkInCount = sortedEvents.filter((e) => e.eventType === 'CHECK_IN').length;
-            if (checkInCount >= 2) {
-              return res.status(400).json({ success: false, message: 'Both split shift segments have already been completed.' });
-            }
-          } else {
-            return res.status(400).json({ success: false, message: 'You have already checked out for this shift.' });
-          }
-        }
-      }
-    } else if (eventType === 'BREAK_START') {
-      if (!lastEvent || (lastEvent.eventType !== 'CHECK_IN' && lastEvent.eventType !== 'BREAK_END')) {
-        return res.status(400).json({ success: false, message: 'You must check in before starting a break.' });
-      }
-    } else if (eventType === 'BREAK_END') {
-      if (!lastEvent || lastEvent.eventType !== 'BREAK_START') {
-        return res.status(400).json({ success: false, message: 'You are not currently on an active break.' });
-      }
-    } else if (eventType === 'CHECK_OUT') {
-      if (!lastEvent) {
-        return res.status(400).json({ success: false, message: 'You must check in before checking out.' });
-      }
-      if (lastEvent.eventType === 'BREAK_START') {
         return res.status(400).json({
           success: false,
-          message: 'Please end your active break before checking out.',
+          geofenceBlocked: true,
+          reason: geofenceResult.reason,
+          message: geofenceResult.message,
+          details: geofenceResult,
         });
       }
-      if (lastEvent.eventType === 'CHECK_OUT') {
-        return res.status(400).json({ success: false, message: 'You have already checked out for this shift.' });
-      }
     }
 
-    // Determine segment index if split shift
-    let segmentIndex = 0;
-    if (shift.shiftType === 'SPLIT') {
-      const priorCheckIns = sortedEvents.filter((e) => e.eventType === 'CHECK_IN').length;
-      segmentIndex = eventType === 'CHECK_IN' ? priorCheckIns : Math.max(0, priorCheckIns - 1);
-    }
-
-    // Record Attendance Event with Geo-Fence Verification Metadata
-    const newEvent = await AttendanceEvent.create({
-      employee: employee._id,
-      employeeId: employee.employeeId,
-      attendanceDate,
+    const data = await recordValidatedPunch({
+      req,
+      employee,
+      shift,
       eventType,
-      timestamp: punchNow,
+      punchNow,
       latitude: Number(latitude),
       longitude: Number(longitude),
       accuracy: Number(accuracy) || 0,
       photoUrl,
       breakType,
-      segmentIndex,
-      matchedLocation: geofenceResult.matchedLocation?._id || null,
-      matchedLocationName: geofenceResult.matchedLocationName || '',
-      distanceFromLocation: geofenceResult.distance || 0,
-      geofenceStatus: geofenceResult.geofenceStatus || 'ALLOWED',
-      deviceMetadata: {
-        userAgent: req.headers['user-agent'] || '',
-        ip: req.ip || '',
-      },
       notes,
+      geofenceResult,
+      punchSource: 'MOBILE_GPS',
     });
-
-    const allEvents = [...existingEvents, newEvent];
-    const calculations = calculateAttendanceSummary(allEvents, shift, attendanceDate);
-
-    if (!summary) {
-      summary = new AttendanceSummary({
-        employee: employee._id,
-        employeeId: employee.employeeId,
-        attendanceDate,
-        shift: shift._id,
-        events: [newEvent._id],
-        ...calculations,
-      });
-    } else {
-      summary.events.push(newEvent._id);
-      Object.assign(summary, calculations);
-    }
-
-    await summary.save();
-
-    const populatedSummary = await AttendanceSummary.findById(summary._id)
-      .populate('shift')
-      .populate('events');
 
     res.json({
       success: true,
       message: `${eventType.replace('_', ' ')} recorded successfully!`,
-      data: {
-        summary: populatedSummary,
-        event: newEvent,
-      },
+      data,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
+  }
+};
+
+export const qrPunchAttendance = async (req, res) => {
+  try {
+    const {
+      qrToken,
+      eventType = 'CHECK_IN',
+      latitude,
+      longitude,
+      accuracy = 0,
+      photoUrl = '',
+      breakType = 'LUNCH',
+      notes = '',
+    } = req.body;
+
+    if (!qrToken || !String(qrToken).trim()) {
+      return res.status(400).json({ success: false, message: 'Location QR token is required.' });
+    }
+
+    if (!['CHECK_IN', 'BREAK_START', 'BREAK_END', 'CHECK_OUT'].includes(eventType)) {
+      return res.status(400).json({ success: false, message: 'Invalid attendance event type.' });
+    }
+
+    let rawToken = String(qrToken).trim();
+    if (rawToken.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawToken);
+        if (parsed?.qrToken || parsed?.token) rawToken = String(parsed.qrToken || parsed.token);
+      } catch {}
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(rawToken, getJwtSecret());
+    } catch {
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_LOCATION_QR',
+        message: 'Invalid or tampered Location QR code.',
+      });
+    }
+
+    if (decoded.typ !== 'GRIDNEST_LOC_QR' || !decoded.tid || !decoded.lid || !decoded.n) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_LOCATION_QR',
+        message: 'Unrecognized Location QR payload.',
+      });
+    }
+
+    if (String(decoded.tid) !== String(req.tenantId)) {
+      return res.status(403).json({
+        success: false,
+        code: 'QR_CROSS_TENANT',
+        message: 'This Location QR code belongs to a different company workspace.',
+      });
+    }
+
+    const location = await Location.findOne({ _id: decoded.lid, tenantId: req.tenantId });
+    if (!location || location.status !== 'ACTIVE' || location.qrConfig?.enabled === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'QR_LOCATION_DISABLED',
+        message: 'Location QR punch is currently inactive or disabled for this site.',
+      });
+    }
+
+    if (!location.qrConfig?.qrNonce || location.qrConfig.qrNonce !== decoded.n) {
+      return res.status(401).json({
+        success: false,
+        code: 'QR_EXPIRED_OR_ROTATED',
+        message: 'This Location QR code has been rotated. Please scan the latest printed Location QR.',
+      });
+    }
+
+    const employee = await resolveRequestEmployee(req, { populateShift: true });
+    if (!employee) {
+      return res.status(400).json({ success: false, message: 'Employee profile not associated with this user.' });
+    }
+    if (employee.employmentStatus !== 'ACTIVE') {
+      return res.status(403).json({ success: false, message: 'Your employment status is inactive.' });
+    }
+
+    const punchNow = new Date();
+
+    // Check employee authorization for this location
+    let isLocationAuthorized =
+      employee.attendanceLocationPolicy === 'ANYWHERE' ||
+      (employee.primaryLocationId && String(employee.primaryLocationId) === String(location._id));
+
+    if (!isLocationAuthorized) {
+      const asg = await EmployeeLocationAssignment.findOne({
+        tenantId: req.tenantId,
+        employeeId: employee._id,
+        locationId: location._id,
+        status: 'ACTIVE',
+      }).lean();
+
+      if (asg) {
+        const nowTs = punchNow.getTime();
+        const fromOk = !asg.validFrom || nowTs >= new Date(asg.validFrom).setHours(0, 0, 0, 0);
+        const tillOk = !asg.validTill || nowTs <= new Date(asg.validTill).setHours(23, 59, 59, 999);
+        isLocationAuthorized = fromOk && tillOk;
+      }
+    }
+
+    if (!isLocationAuthorized) {
+      return res.status(403).json({
+        success: false,
+        code: 'QR_LOCATION_NOT_ASSIGNED',
+        message: `You are not assigned to punch via QR at '${location.locationName}'.`,
+      });
+    }
+
+    const requiresSelfie =
+      (eventType === 'CHECK_IN' || eventType === 'CHECK_OUT') &&
+      Boolean(location.qrConfig?.requireSelfie);
+    if (requiresSelfie && (!photoUrl || !String(photoUrl).trim())) {
+      return res.status(400).json({
+        success: false,
+        code: 'QR_SELFIE_REQUIRED',
+        message: `A live selfie photo is required for Location QR punches at '${location.locationName}'.`,
+      });
+    }
+
+    let distance = 0;
+    const hasCoords = latitude !== undefined && longitude !== undefined && latitude !== null && longitude !== null;
+    if (hasCoords) {
+      distance = Math.round(
+        calculateDistanceInMeters(
+          Number(latitude),
+          Number(longitude),
+          location.latitude,
+          location.longitude
+        )
+      );
+    }
+
+    if (location.qrConfig?.requireGpsWithinRadius) {
+      if (!hasCoords) {
+        return res.status(400).json({
+          success: false,
+          code: 'GPS_REQUIRED_WITH_QR',
+          message: `GPS location is required alongside QR scan at '${location.locationName}'.`,
+        });
+      }
+      if (distance > location.allowedRadiusMeters) {
+        return res.status(400).json({
+          success: false,
+          geofenceBlocked: true,
+          code: 'OUTSIDE_QR_LOCATION_RADIUS',
+          message: `You are ${distance}m away from '${location.locationName}' (allowed: ${location.allowedRadiusMeters}m).`,
+        });
+      }
+    }
+
+    const { shift } = await resolveOperativeShiftForPunch({ employee, punchDate: punchNow });
+    if (!shift) {
+      return res.status(400).json({ success: false, message: 'No shift assigned to employee. Contact HR.' });
+    }
+
+    const data = await recordValidatedPunch({
+      req,
+      employee,
+      shift,
+      eventType,
+      punchNow,
+      latitude: hasCoords ? Number(latitude) : location.latitude,
+      longitude: hasCoords ? Number(longitude) : location.longitude,
+      accuracy: Number(accuracy) || 0,
+      photoUrl,
+      breakType,
+      notes: notes ? `${notes} [Location QR]` : 'Location QR Punch',
+      geofenceResult: {
+        matchedLocation: location,
+        matchedLocationName: location.locationName,
+        distance,
+        geofenceStatus: 'ALLOWED',
+      },
+      punchSource: 'LOCATION_QR',
+      qrLocationId: location._id,
+    });
+
+    await logAudit({
+      req,
+      action: 'LOCATION_QR_PUNCH',
+      targetModel: 'AttendanceEvent',
+      targetId: data.event?._id,
+      targetIdentifier: `${employee.fullName} @ ${location.locationName}`,
+      details: `${eventType} recorded via Location QR at ${location.locationName}`,
+    });
+
+    res.json({
+      success: true,
+      message: `${eventType.replace('_', ' ')} recorded via Location QR at ${location.locationName}!`,
+      data,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
 export const getTodayAttendance = async (req, res) => {
   try {
-    const empId = req.user.employee?._id || req.user.employee;
-    let employee = empId ? await Employee.findById(empId).populate('assignedShift') : null;
-    if (!employee) {
-      employee = await Employee.findOne({
-        $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
-      }).populate('assignedShift');
-    }
+    const employee = await resolveRequestEmployee(req, { populateShift: true });
 
     if (!employee) {
       return res.status(400).json({ success: false, message: 'Employee profile not found.' });
@@ -295,11 +403,12 @@ export const getTodayAttendance = async (req, res) => {
     const now = new Date();
     const todayDate = getShiftDateForPunch(now, employee.assignedShift);
 
-    // Resolve roster schedule for todayDate
+    // Resolve roster schedule for todayDate inside tenant
     const rosterCtx = await loadRosterContext({
       startDate: todayDate,
       endDate: todayDate,
       employeeIds: [employee._id],
+      tenantId: req.tenantId,
     });
 
     const expected = resolveExpectedSchedule({
@@ -313,6 +422,7 @@ export const getTodayAttendance = async (req, res) => {
     const operativeShift = expected.shift || employee.assignedShift;
 
     let summary = await AttendanceSummary.findOne({
+      tenantId: req.tenantId,
       employee: employee._id,
       attendanceDate: todayDate,
     })
@@ -358,6 +468,7 @@ export const getMyAttendanceHistory = async (req, res) => {
     const empCode = req.user.employee?.employeeId;
 
     const filter = {
+      tenantId: req.tenantId,
       $or: [
         ...(empId ? [{ employee: empId }] : []),
         ...(empCode ? [{ employeeId: empCode }] : []),
@@ -443,18 +554,23 @@ export const getMyAttendanceHistory = async (req, res) => {
 
 export const getAllAttendance = async (req, res) => {
   try {
-    const { date, department, shift, status, search, page = 1, limit = 50 } = req.query;
+    const { date, department, shift, status, search } = req.query;
     const targetDate = date || new Date().toISOString().split('T')[0];
 
-    const matchQuery = { attendanceDate: targetDate };
+    const matchQuery = { tenantId: req.tenantId, attendanceDate: targetDate };
     if (shift) matchQuery.shift = shift;
     if (status) matchQuery.status = status;
 
-    // Fetch summaries for targetDate
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      matchQuery.employee = { $in: scopedIds };
+    }
+
+    // Fetch summaries for targetDate inside tenant
     let summaries = await AttendanceSummary.find(matchQuery)
       .populate({
         path: 'employee',
-        select: 'employeeId fullName email department designation profilePhoto assignedShift employmentStatus',
+        select: 'employeeId fullName email department designation profilePhoto assignedShift employmentStatus primaryLocationId',
       })
       .populate('shift')
       .populate('events')
@@ -473,17 +589,22 @@ export const getAllAttendance = async (req, res) => {
       );
     }
 
-    // Also get list of all active employees to know who is absent (excluding SuperAdmin)
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const allEmployees = await Employee.find({
+    // Also get list of all active employees in scope to know who is absent
+    const adminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
+    const empQuery = {
+      tenantId: req.tenantId,
       employmentStatus: 'ACTIVE',
       employeeId: { $ne: 'ADM001' },
-      email: { $ne: adminEmail },
-    }).populate('assignedShift');
+      ...(adminEmail ? { email: { $ne: adminEmail } } : {}),
+    };
+    if (scopedIds !== null) {
+      empQuery._id = { $in: scopedIds };
+    }
+    const allEmployees = await Employee.find(empQuery).populate('assignedShift');
 
     // Filter out any legacy admin summary records
     const cleanSummaries = summaries.filter(
-      (s) => s.employeeId !== 'ADM001' && s.employee?.email !== adminEmail
+      (s) => s.employeeId !== 'ADM001' && (!adminEmail || s.employee?.email !== adminEmail)
     );
 
     const totalActive = allEmployees.length;
@@ -515,7 +636,7 @@ export const getAllAttendance = async (req, res) => {
 
 export const getAttendanceDetail = async (req, res) => {
   try {
-    const summary = await AttendanceSummary.findById(req.params.id)
+    const summary = await AttendanceSummary.findOne({ _id: req.params.id, tenantId: req.tenantId })
       .populate({
         path: 'employee',
         populate: { path: 'assignedShift' },
@@ -528,6 +649,18 @@ export const getAttendanceDetail = async (req, res) => {
 
     if (!summary) {
       return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+    }
+
+    const requesterEmpId = req.user?.employee?._id || req.user?.employee;
+    const summaryEmpId = summary.employee?._id || summary.employee;
+    const isOwner = requesterEmpId && summaryEmpId && String(requesterEmpId) === String(summaryEmpId);
+    const isCompanyAdmin = COMPANY_ADMIN_ROLES.includes(req.effectiveAccessRole);
+
+    if (!isOwner && (!isCompanyAdmin || !(await isEmployeeInScope(req, summary.employee)))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: You do not have permission to view another employee attendance detail.',
+      });
     }
 
     res.json({ success: true, data: summary });
@@ -543,10 +676,22 @@ export const adjustAttendance = async (req, res) => {
       return res.status(400).json({ success: false, message: 'A reason is required to adjust attendance.' });
     }
 
-    const summary = await AttendanceSummary.findById(req.params.id).populate('employee');
+    const summary = await AttendanceSummary.findOne({
+      _id: req.params.id,
+      tenantId: req.tenantId,
+    }).populate('employee');
     if (!summary) {
       return res.status(404).json({ success: false, message: 'Attendance record not found.' });
     }
+
+    if (!(await isEmployeeInScope(req, summary.employee))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Employee attendance record is outside your assigned location area.',
+      });
+    }
+
+    await assertMonthOpen(summary.attendanceDate, req.tenantId, 'adjust attendance');
 
     const beforeValue = {
       status: summary.status,
@@ -573,6 +718,6 @@ export const adjustAttendance = async (req, res) => {
 
     res.json({ success: true, message: 'Attendance record adjusted successfully.', data: summary });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };

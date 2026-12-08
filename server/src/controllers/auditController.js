@@ -3,7 +3,7 @@ import AuditLog from '../models/AuditLog.js';
 export const getAuditLogs = async (req, res) => {
   try {
     const { action, startDate, endDate, page = 1, limit = 50 } = req.query;
-    const query = {};
+    const query = { tenantId: req.tenantId };
 
     if (action) {
       query.action = action;

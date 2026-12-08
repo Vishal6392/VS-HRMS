@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import { getJwtSecret } from '../config/securityConfig.js';
+import { attachTenantContext, COMPANY_ADMIN_ROLES, ROLES } from './tenantScope.js';
 
 export const protect = async (req, res, next) => {
   let token = null;
@@ -13,7 +15,7 @@ export const protect = async (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'vs_hrms_jwt_secret_production_key_2026_987654321');
+    const decoded = jwt.verify(token, getJwtSecret());
     const user = await User.findById(decoded.id).populate('employee');
 
     if (!user) {
@@ -22,6 +24,27 @@ export const protect = async (req, res, next) => {
 
     if (!user.isActive) {
       return res.status(403).json({ success: false, message: 'Your account has been deactivated. Please contact HR.' });
+    }
+
+    if (
+      user.passwordChangedAt &&
+      decoded.iat &&
+      decoded.iat * 1000 < user.passwordChangedAt.getTime() - 1000
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session invalidated after password change. Please log in again.',
+      });
+    }
+
+    try {
+      await attachTenantContext(req, user, decoded);
+    } catch (tenantErr) {
+      return res.status(tenantErr.statusCode || 403).json({
+        success: false,
+        code: tenantErr.code || 'TENANT_ACCESS_DENIED',
+        message: tenantErr.message,
+      });
     }
 
     req.user = user;
@@ -33,7 +56,15 @@ export const protect = async (req, res, next) => {
 
 export const requireRole = (...roles) => {
   return (req, res, next) => {
-    if (!req.user || !roles.includes(req.user.role)) {
+    const effectiveRole = req.effectiveAccessRole || req.user?.accessRole || req.user?.role;
+    const isAdminAliasMatch =
+      roles.includes('admin') &&
+      (req.user?.role === 'admin' ||
+        COMPANY_ADMIN_ROLES.includes(effectiveRole) ||
+        effectiveRole === ROLES.PLATFORM_SUPERADMIN);
+    const directMatch = req.user && (roles.includes(req.user.role) || roles.includes(effectiveRole));
+
+    if (!req.user || (!directMatch && !isAdminAliasMatch)) {
       return res.status(403).json({
         success: false,
         message: `Forbidden: Access restricted to [${roles.join(', ')}] role(s).`,
@@ -44,10 +75,16 @@ export const requireRole = (...roles) => {
 };
 
 export const requireSuperAdmin = (req, res, next) => {
-  const superAdminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
+  const superAdminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
   const isSuper =
+    req.isPlatformSuperAdmin === true ||
+    req.user?.accessRole === ROLES.PLATFORM_SUPERADMIN ||
     req.user?.isSuperAdmin === true ||
-    (req.user?.role === 'admin' && req.user?.email?.toLowerCase() === superAdminEmail);
+    Boolean(
+      superAdminEmail &&
+        req.user?.role === 'admin' &&
+        req.user?.email?.toLowerCase() === superAdminEmail
+    );
 
   if (!isSuper) {
     return res.status(403).json({
@@ -57,4 +94,3 @@ export const requireSuperAdmin = (req, res, next) => {
   }
   next();
 };
-

@@ -16,35 +16,40 @@ import {
   updateWeeklyOffRule,
   updateEmployeeWeeklyOff,
 } from '../controllers/rosterController.js';
-import { protect, requireRole } from '../middleware/auth.js';
+import { protect } from '../middleware/auth.js';
+import {
+  requireCompanyOwnerOrHR,
+  requireTenantAdmin,
+  requireTenantContext,
+} from '../middleware/tenantScope.js';
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect, requireTenantContext);
 
 // Employee read-only upcoming roster & today schedule
 router.get('/my-roster', getMyRoster);
 
 // Admin Roster Queries & Grid
-router.get('/', getRosters);
-router.get('/monthly-grid', getMonthlyGrid);
+router.get('/', requireTenantAdmin, getRosters);
+router.get('/monthly-grid', requireTenantAdmin, getMonthlyGrid);
 
-// Admin Roster Modifications
-router.post('/', requireRole('admin'), createOrUpdateRoster);
-router.post('/bulk', requireRole('admin'), bulkCreateRoster);
-router.post('/copy-week', requireRole('admin'), copyWeekRoster);
-router.post('/comp-off', requireRole('admin'), createCompOff);
-router.delete('/:id', requireRole('admin'), deleteRoster);
+// Admin Roster Modifications (Area Manager scoped)
+router.post('/', requireTenantAdmin, createOrUpdateRoster);
+router.post('/bulk', requireTenantAdmin, bulkCreateRoster);
+router.post('/copy-week', requireTenantAdmin, copyWeekRoster);
+router.post('/comp-off', requireTenantAdmin, createCompOff);
+router.delete('/:id', requireTenantAdmin, deleteRoster);
 
-// Holiday Master
+// Holiday Master (Readable by employees inside tenant; editable by Owner/HR Admin)
 router.get('/holidays', getHolidays);
-router.post('/holidays', requireRole('admin'), createHoliday);
-router.put('/holidays/:id', requireRole('admin'), updateHoliday);
-router.delete('/holidays/:id', requireRole('admin'), deleteHoliday);
+router.post('/holidays', requireCompanyOwnerOrHR, createHoliday);
+router.put('/holidays/:id', requireCompanyOwnerOrHR, updateHoliday);
+router.delete('/holidays/:id', requireCompanyOwnerOrHR, deleteHoliday);
 
 // Weekly Off Configuration
-router.get('/weekly-off-rules', getWeeklyOffRules);
-router.post('/weekly-off-rules', requireRole('admin'), updateWeeklyOffRule);
-router.patch('/employee/:employeeId/weekly-off', requireRole('admin'), updateEmployeeWeeklyOff);
+router.get('/weekly-off-rules', requireTenantAdmin, getWeeklyOffRules);
+router.post('/weekly-off-rules', requireCompanyOwnerOrHR, updateWeeklyOffRule);
+router.patch('/employee/:employeeId/weekly-off', requireTenantAdmin, updateEmployeeWeeklyOff);
 
 export default router;

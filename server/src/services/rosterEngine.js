@@ -280,14 +280,17 @@ export const resolveDayAttendance = ({ expectedSchedule, summary, events = [] })
 /**
  * Loads all contextual data (Holidays, WeeklyOffRules, Rosters) for a date range in bulk
  */
-export const loadRosterContext = async ({ startDate, endDate, employeeIds = [] }) => {
+export const loadRosterContext = async ({ startDate, endDate, employeeIds = [], tenantId = null }) => {
+  const tenantFilter = tenantId ? { tenantId } : {};
   const [holidays, weeklyOffRules, rosters] = await Promise.all([
     Holiday.find({
+      ...tenantFilter,
       date: { $gte: startDate, $lte: endDate },
       status: 'ACTIVE',
     }),
-    WeeklyOffRule.find(),
+    WeeklyOffRule.find(tenantFilter),
     ShiftRoster.find({
+      ...tenantFilter,
       date: { $gte: startDate, $lte: endDate },
       ...(employeeIds.length > 0 ? { employee: { $in: employeeIds } } : {}),
     })

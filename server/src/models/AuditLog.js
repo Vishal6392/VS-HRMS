@@ -2,10 +2,16 @@ import mongoose from 'mongoose';
 
 const auditLogSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      default: null,
+      index: true,
+    },
     performedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      default: null,
     },
     performedByName: {
       type: String,
@@ -46,6 +52,7 @@ const auditLogSchema = new mongoose.Schema(
   }
 );
 
+auditLogSchema.index({ tenantId: 1, createdAt: -1 });
 auditLogSchema.index({ createdAt: -1 });
 
 export default mongoose.model('AuditLog', auditLogSchema);

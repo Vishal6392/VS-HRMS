@@ -2,6 +2,18 @@ import mongoose from 'mongoose';
 
 const locationSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
+    locationCode: {
+      type: String,
+      default: '',
+      trim: true,
+      uppercase: true,
+    },
     locationName: {
       type: String,
       required: true,
@@ -48,6 +60,13 @@ const locationSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    qrConfig: {
+      enabled: { type: Boolean, default: true },
+      qrNonce: { type: String, default: '' },
+      requireSelfie: { type: Boolean, default: false },
+      requireGpsWithinRadius: { type: Boolean, default: false },
+      rotatedAt: { type: Date, default: null },
+    },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -62,7 +81,7 @@ const locationSchema = new mongoose.Schema(
   }
 );
 
-locationSchema.index({ status: 1, locationType: 1 });
-locationSchema.index({ locationName: 1 });
+locationSchema.index({ tenantId: 1, status: 1, locationType: 1 });
+locationSchema.index({ tenantId: 1, locationName: 1 });
 
 export default mongoose.model('Location', locationSchema);

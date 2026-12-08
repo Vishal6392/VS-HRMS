@@ -20,6 +20,7 @@ import {
   resolveDayAttendance,
   loadRosterContext,
 } from './src/services/rosterEngine.js';
+import { dropLegacyNonTenantIndexes, ensureDefaultTenant } from './src/utils/tenantBootstrap.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,15 +31,19 @@ async function runRosterTestSuite() {
 
   try {
     await connectDB();
+    await dropLegacyNonTenantIndexes();
+    const { tenant } = await ensureDefaultTenant();
+    const tenantId = tenant._id;
 
     // Clean test records
-    await ShiftRoster.deleteMany({ employeeId: /ROST_/ });
-    await Employee.deleteMany({ employeeId: /ROST_/ });
-    await Holiday.deleteMany({ holidayName: /TEST_HOLIDAY/ });
-    await WeeklyOffRule.deleteMany({ department: /TEST_DEPT/ });
+    await ShiftRoster.deleteMany({ tenantId, employeeId: /ROST_/ });
+    await Employee.deleteMany({ tenantId, employeeId: /ROST_/ });
+    await Holiday.deleteMany({ tenantId, holidayName: /TEST_HOLIDAY/ });
+    await WeeklyOffRule.deleteMany({ tenantId, department: /TEST_DEPT/ });
 
     // 1. Shifts
-    const generalShift = await Shift.findOne({ shiftCode: 'GEN-01' }) || await Shift.create({
+    const generalShift = await Shift.findOne({ tenantId, shiftCode: 'GEN-01' }) || await Shift.create({
+      tenantId,
       shiftName: 'General Day Shift',
       shiftCode: 'GEN-01',
       shiftType: 'GENERAL',
@@ -46,7 +51,8 @@ async function runRosterTestSuite() {
       endTime: '18:30',
     });
 
-    const nightShift = await Shift.findOne({ shiftCode: 'NGT-01' }) || await Shift.create({
+    const nightShift = await Shift.findOne({ tenantId, shiftCode: 'NGT-01' }) || await Shift.create({
+      tenantId,
       shiftName: 'Night Shift',
       shiftCode: 'NGT-01',
       shiftType: 'NIGHT',
@@ -56,6 +62,7 @@ async function runRosterTestSuite() {
 
     // 2. Department Weekly Off Rule: IT Support -> Sat(6) + Sun(0)
     await WeeklyOffRule.create({
+      tenantId,
       department: 'TEST_DEPT_IT',
       days: [0, 6],
       description: 'Saturday + Sunday off',
@@ -64,6 +71,7 @@ async function runRosterTestSuite() {
     // 3. Employees
     // Emp 1: IT Support (Sat + Sun default off)
     const emp1 = await Employee.create({
+      tenantId,
       employeeId: 'ROST_001',
       fullName: 'Rahul Sharma',
       email: 'rahul.roster@hrms.local',
@@ -77,6 +85,7 @@ async function runRosterTestSuite() {
 
     // Emp 2: Custom Wednesday off (3)
     const emp2 = await Employee.create({
+      tenantId,
       employeeId: 'ROST_002',
       fullName: 'Vikas Kumar',
       email: 'vikas.roster@hrms.local',
@@ -90,6 +99,7 @@ async function runRosterTestSuite() {
 
     // 4. Test Holiday: 2026-10-02 (Gandhi Jayanti)
     await Holiday.create({
+      tenantId,
       holidayName: 'TEST_HOLIDAY_GANDHI',
       date: '2026-10-02',
       type: 'NATIONAL',
@@ -117,6 +127,7 @@ async function runRosterTestSuite() {
     console.log('\n--- 2. Testing Priority Resolution (Schedule Resolver) ---');
     // Context
     const ctx = await loadRosterContext({
+      tenantId,
       startDate: '2026-09-27',
       endDate: '2026-10-04',
       employeeIds: [emp1._id, emp2._id],
@@ -168,6 +179,7 @@ async function runRosterTestSuite() {
     console.log('\n--- 3. Testing Roster Overrides (Sunday Duty & Comp-Off) ---');
     // TEST 5: Explicit Roster: Sunday 2026-09-27 assigned Night Shift
     await ShiftRoster.create({
+      tenantId,
       employee: emp1._id,
       employeeId: emp1.employeeId,
       date: '2026-09-27',
@@ -179,6 +191,7 @@ async function runRosterTestSuite() {
 
     // TEST 6: Explicit Roster: Wednesday 2026-09-30 assigned COMP_OFF
     await ShiftRoster.create({
+      tenantId,
       employee: emp1._id,
       employeeId: emp1.employeeId,
       date: '2026-09-30',
@@ -191,6 +204,7 @@ async function runRosterTestSuite() {
 
     // Reload context with new rosters
     const updatedCtx = await loadRosterContext({
+      tenantId,
       startDate: '2026-09-27',
       endDate: '2026-10-04',
       employeeIds: [emp1._id, emp2._id],
@@ -251,6 +265,7 @@ async function runRosterTestSuite() {
 
     // TEST 10: Holiday explicitly rostered as WORKING (e.g. 24x7 coverage)
     await ShiftRoster.create({
+      tenantId,
       employee: emp2._id,
       employeeId: emp2.employeeId,
       date: '2026-10-02',
@@ -260,6 +275,7 @@ async function runRosterTestSuite() {
     });
 
     const holidayRosterCtx = await loadRosterContext({
+      tenantId,
       startDate: '2026-10-02',
       endDate: '2026-10-02',
       employeeIds: [emp2._id],
@@ -286,6 +302,7 @@ async function runRosterTestSuite() {
     let dupErrorCaught = false;
     try {
       await ShiftRoster.create({
+        tenantId,
         employee: emp1._id,
         employeeId: emp1.employeeId,
         date: '2026-09-27',
@@ -295,18 +312,20 @@ async function runRosterTestSuite() {
       dupErrorCaught = true;
     }
     console.assert(dupErrorCaught, 'Duplicate roster entry for same employee + date must fail');
-    console.log('  ✅ [PASS] TEST 10: Unique index on { employee: 1, date: 1 } blocks duplicates');
+    console.log('  ✅ [PASS] TEST 10: Unique index on { tenantId: 1, employee: 1, date: 1 } blocks duplicates');
 
     // Clean up
-    await ShiftRoster.deleteMany({ employeeId: /ROST_/ });
-    await Employee.deleteMany({ employeeId: /ROST_/ });
-    await Holiday.deleteMany({ holidayName: /TEST_HOLIDAY/ });
-    await WeeklyOffRule.deleteMany({ department: /TEST_DEPT/ });
+    await ShiftRoster.deleteMany({ tenantId, employeeId: /ROST_/ });
+    await Employee.deleteMany({ tenantId, employeeId: /ROST_/ });
+    await Holiday.deleteMany({ tenantId, holidayName: /TEST_HOLIDAY/ });
+    await WeeklyOffRule.deleteMany({ tenantId, department: /TEST_DEPT/ });
 
     console.log('\n🎉 ALL 10 ROSTER & WEEKLY-OFF CORE TESTS PASSED 100%!');
+    await closeDB();
     process.exit(0);
   } catch (err) {
     console.error('❌ Test failed:', err);
+    await closeDB();
     process.exit(1);
   }
 }

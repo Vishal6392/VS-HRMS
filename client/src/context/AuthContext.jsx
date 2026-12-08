@@ -1,90 +1,172 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import api from '../api/axios';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import api, {
+  setAccessToken,
+  refreshSessionToken,
+  clearLegacyStorage,
+} from '../api/axios';
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('hrms_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [token, setToken] = useState(() => localStorage.getItem('hrms_token') || null);
+  const [user, setUser] = useState(null);
+  const [tenant, setTenant] = useState(null);
+  const [branding, setBranding] = useState(null);
+  const [features, setFeatures] = useState(null);
+  const [impersonation, setImpersonation] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Sync token and verify user on initial load
+  const applySessionPayload = useCallback((payload = {}) => {
+    setUser(payload.user || null);
+    setTenant(payload.tenant || null);
+    setBranding(payload.branding || null);
+    setFeatures(payload.features || null);
+    setImpersonation(payload.impersonation || null);
+  }, []);
+
+  const clearSessionState = useCallback(() => {
+    setAccessToken(null);
+    setUser(null);
+    setTenant(null);
+    setBranding(null);
+    setFeatures(null);
+    setImpersonation(null);
+    clearLegacyStorage();
+  }, []);
+
   useEffect(() => {
     const initAuth = async () => {
-      const savedToken = localStorage.getItem('hrms_token');
-      if (savedToken) {
+      clearLegacyStorage();
+
+      if (import.meta.env.VITE_ENABLE_DEMO_MOCK === 'true') {
         try {
-          const res = await api.get('/auth/me');
-          if (res.data.success) {
-            setUser(res.data.user);
-            localStorage.setItem('hrms_user', JSON.stringify(res.data.user));
+          const demoRes = await api.get('/auth/me');
+          if (demoRes.data?.success) {
+            applySessionPayload(demoRes.data);
           }
-        } catch (err) {
-          console.error('Session expired or invalid token:', err.message);
-          logout();
-        }
+        } catch {}
+        setIsLoading(false);
+        return;
+      }
+
+      const session = await refreshSessionToken();
+      if (session?.user) {
+        applySessionPayload(session);
+      } else {
+        clearSessionState();
       }
       setIsLoading(false);
     };
 
     initAuth();
-  }, []);
+  }, [applySessionPayload, clearSessionState]);
 
-  const login = async (identifierOrEmail, password) => {
+  const login = async (identifierOrEmail, password, companyCode = '') => {
     const res = await api.post('/auth/login', {
       email: identifierOrEmail,
       identifier: identifierOrEmail,
       password,
+      ...(companyCode ? { companyCode } : {}),
     });
     if (res.data.success) {
-      const { token: newToken, user: newUser } = res.data;
-      setToken(newToken);
-      setUser(newUser);
-      localStorage.setItem('hrms_token', newToken);
-      localStorage.setItem('hrms_user', JSON.stringify(newUser));
-      return { success: true, user: newUser };
+      setAccessToken(res.data.token);
+      applySessionPayload(res.data);
+      clearLegacyStorage();
+      return { success: true, user: res.data.user, tenant: res.data.tenant };
     }
     return { success: false, message: res.data.message };
   };
 
-  const logout = () => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('hrms_token');
-    localStorage.removeItem('hrms_user');
+  const logout = async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {}
+    clearSessionState();
   };
 
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     try {
       const res = await api.get('/auth/me');
       if (res.data.success) {
-        setUser(res.data.user);
-        localStorage.setItem('hrms_user', JSON.stringify(res.data.user));
+        applySessionPayload(res.data);
+        return res.data.user;
       }
     } catch (err) {
       console.error('Failed to refresh user:', err.message);
     }
+    return null;
+  }, [applySessionPayload]);
+
+  const completeForcedPasswordChange = (payload) => {
+    if (payload?.token) setAccessToken(payload.token);
+    if (payload?.user) {
+      setUser(payload.user);
+      if (payload.tenant !== undefined) setTenant(payload.tenant);
+      if (payload.branding !== undefined) setBranding(payload.branding);
+      if (payload.features !== undefined) setFeatures(payload.features);
+    }
   };
+
+  const startImpersonation = (payload) => {
+    if (payload?.token) setAccessToken(payload.token);
+    applySessionPayload(payload);
+  };
+
+  const exitImpersonation = async () => {
+    try {
+      await api.post('/auth/impersonation/exit');
+    } catch {}
+    const restored = await refreshSessionToken();
+    if (restored?.user) {
+      applySessionPayload(restored);
+      return true;
+    }
+    clearSessionState();
+    return false;
+  };
+
+  const updateTenantSession = (payload = {}) => {
+    if (payload.tenant) setTenant(payload.tenant);
+    if (payload.branding) setBranding(payload.branding);
+    if (payload.features) setFeatures(payload.features);
+  };
+
+  const accessRole =
+    user?.accessRole ||
+    (user?.isSuperAdmin ? 'PLATFORM_SUPERADMIN' : user?.role === 'admin' ? 'HR_ADMIN' : 'EMPLOYEE');
+  const isPlatformSuperAdmin = Boolean(
+    (user?.isPlatformSuperAdmin || accessRole === 'PLATFORM_SUPERADMIN') && !impersonation?.active
+  );
+  const isCompanyAdmin = ['OWNER', 'HR_ADMIN', 'AREA_MANAGER'].includes(accessRole);
+  const isOwnerOrHR = ['OWNER', 'HR_ADMIN'].includes(accessRole);
 
   return (
     <AuthContext.Provider
       value={{
         user,
-        token,
-        isAuthenticated: !!token && !!user,
-        isAdmin: user?.role === 'admin',
-        isEmployee: user?.role === 'employee',
+        tenant,
+        branding,
+        features,
+        impersonation,
+        accessRole,
+        isAuthenticated: !!user,
+        isPlatformSuperAdmin,
+        isOwner: accessRole === 'OWNER',
+        isHRAdmin: accessRole === 'HR_ADMIN',
+        isAreaManager: accessRole === 'AREA_MANAGER',
+        isOwnerOrHR,
+        isCompanyAdmin,
+        isAdmin: isCompanyAdmin,
+        isSuperAdmin: isOwnerOrHR || isPlatformSuperAdmin,
+        isEmployee: accessRole === 'EMPLOYEE',
+        mustChangePassword: Boolean(user?.mustChangePassword),
         isLoading,
         login,
         logout,
         refreshUser,
+        completeForcedPasswordChange,
+        startImpersonation,
+        exitImpersonation,
+        updateTenantSession,
       }}
     >
       {children}
@@ -93,9 +175,9 @@ export const AuthProvider = ({ children }) => {
 };
 
 export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (!context) {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
-  return context;
+  return ctx;
 };

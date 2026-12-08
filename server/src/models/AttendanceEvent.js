@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const attendanceEventSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     employee: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Employee',
@@ -41,8 +47,26 @@ const attendanceEventSchema = new mongoose.Schema(
       default: 0,
     },
     photoUrl: {
-      type: String, // Base64 data URL or relative URL
+      type: String, // Base64 data URL, relative URL, or R2 URL
       default: '',
+    },
+    photoKey: {
+      type: String, // Tenant-prefixed R2 object key
+      default: '',
+    },
+    photoStorageProvider: {
+      type: String,
+      enum: ['NONE', 'INLINE', 'R2'],
+      default: 'NONE',
+    },
+    photoExpiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    photoPurgedAt: {
+      type: Date,
+      default: null,
     },
     breakType: {
       type: String,
@@ -76,8 +100,18 @@ const attendanceEventSchema = new mongoose.Schema(
     },
     geofenceStatus: {
       type: String,
-      enum: ['ALLOWED', 'BLOCKED', 'EXEMPT', 'NOT_APPLICABLE'],
+      enum: ['ALLOWED', 'BLOCKED', 'EXEMPT', 'NOT_APPLICABLE', 'BYPASSED'],
       default: 'ALLOWED',
+    },
+    punchSource: {
+      type: String,
+      enum: ['MOBILE_GPS', 'LOCATION_QR', 'BIOMETRIC', 'MANUAL'],
+      default: 'MOBILE_GPS',
+    },
+    qrLocationId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Location',
+      default: null,
     },
   },
   {
@@ -85,6 +119,7 @@ const attendanceEventSchema = new mongoose.Schema(
   }
 );
 
-attendanceEventSchema.index({ employee: 1, attendanceDate: 1, eventType: 1, timestamp: 1 });
+attendanceEventSchema.index({ tenantId: 1, employee: 1, attendanceDate: 1, eventType: 1, timestamp: 1 });
+attendanceEventSchema.index({ tenantId: 1, attendanceDate: 1 });
 
 export default mongoose.model('AttendanceEvent', attendanceEventSchema);

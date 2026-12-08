@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const holidaySchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     holidayName: {
       type: String,
       required: true,
@@ -10,7 +16,6 @@ const holidaySchema = new mongoose.Schema(
     date: {
       type: String, // "YYYY-MM-DD"
       required: true,
-      unique: true,
       index: true,
     },
     type: {
@@ -44,6 +49,7 @@ const holidaySchema = new mongoose.Schema(
   }
 );
 
-holidaySchema.index({ date: 1, status: 1 });
+holidaySchema.index({ tenantId: 1, date: 1 }, { unique: true });
+holidaySchema.index({ tenantId: 1, date: 1, status: 1 });
 
 export default mongoose.model('Holiday', holidaySchema);

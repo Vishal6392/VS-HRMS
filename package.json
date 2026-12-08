@@ -1,8 +1,8 @@
 {
-  "name": "av-hrms-attendance",
+  "name": "gridnest-hrms",
   "version": "1.0.0",
   "private": true,
-  "description": "Modern Attendance and Shift Management Web Application",
+  "description": "GridNest HRMS - Multi-Shift Attendance, Geofencing, Leave & Payroll Platform",
   "scripts": {
     "install-all": "npm install && cd server && npm install && cd ../client && npm install",
     "dev:server": "cd server && npm run dev",
@@ -11,6 +11,7 @@
     "build:client": "cd client && npm install --include=dev && npm run build",
     "build": "npm run build:client && cd server && npm install",
     "seed": "cd server && npm run seed",
+    "test": "cd server && npm test",
     "start": "cd server && npm start"
   },
   "devDependencies": {

@@ -4,7 +4,7 @@ import { logAudit } from '../services/auditService.js';
 export const getShifts = async (req, res) => {
   try {
     const { activeOnly } = req.query;
-    const filter = {};
+    const filter = { tenantId: req.tenantId };
     if (activeOnly === 'true') {
       filter.isActive = true;
     }
@@ -17,7 +17,7 @@ export const getShifts = async (req, res) => {
 
 export const getShiftById = async (req, res) => {
   try {
-    const shift = await Shift.findById(req.params.id);
+    const shift = await Shift.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!shift) {
       return res.status(404).json({ success: false, message: 'Shift not found.' });
     }
@@ -49,17 +49,19 @@ export const createShift = async (req, res) => {
       });
     }
 
-    const existingCode = await Shift.findOne({ shiftCode: shiftCode.toUpperCase().trim() });
+    const cleanCode = shiftCode.toUpperCase().trim();
+    const existingCode = await Shift.findOne({ tenantId: req.tenantId, shiftCode: cleanCode });
     if (existingCode) {
       return res.status(400).json({
         success: false,
-        message: `Shift code '${shiftCode}' is already in use.`,
+        message: `Shift code '${shiftCode}' is already in use in this company.`,
       });
     }
 
     const shift = await Shift.create({
+      tenantId: req.tenantId,
       shiftName: shiftName.trim(),
-      shiftCode: shiftCode.toUpperCase().trim(),
+      shiftCode: cleanCode,
       shiftType: shiftType || 'GENERAL',
       startTime,
       endTime,
@@ -88,16 +90,36 @@ export const createShift = async (req, res) => {
 
 export const updateShift = async (req, res) => {
   try {
-    const shift = await Shift.findById(req.params.id);
+    const shift = await Shift.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!shift) {
       return res.status(404).json({ success: false, message: 'Shift not found.' });
     }
 
     const beforeValue = shift.toObject();
-
-    Object.assign(shift, req.body);
+    const allowedFields = [
+      'shiftName',
+      'shiftType',
+      'startTime',
+      'endTime',
+      'gracePeriodMinutes',
+      'minWorkingHours',
+      'breakPolicy',
+      'splitSegments',
+      'description',
+      'isActive',
+    ];
+    allowedFields.forEach((field) => {
+      if (req.body[field] !== undefined) {
+        shift[field] = req.body[field];
+      }
+    });
     if (req.body.shiftCode) {
-      shift.shiftCode = req.body.shiftCode.toUpperCase().trim();
+      const nextCode = req.body.shiftCode.toUpperCase().trim();
+      const dup = await Shift.findOne({ tenantId: req.tenantId, shiftCode: nextCode, _id: { $ne: shift._id } });
+      if (dup) {
+        return res.status(400).json({ success: false, message: `Shift code '${nextCode}' is already in use.` });
+      }
+      shift.shiftCode = nextCode;
     }
     await shift.save();
 
@@ -120,7 +142,7 @@ export const updateShift = async (req, res) => {
 
 export const toggleShiftStatus = async (req, res) => {
   try {
-    const shift = await Shift.findById(req.params.id);
+    const shift = await Shift.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!shift) {
       return res.status(404).json({ success: false, message: 'Shift not found.' });
     }

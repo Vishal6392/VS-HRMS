@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const SalaryAttendancePolicySchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      unique: true,
+    },
     policyName: {
       type: String,
       default: 'Default Company Salary Policy',

@@ -12,6 +12,7 @@ import EmployeeLocationAssignment from './src/models/EmployeeLocationAssignment.
 import AttendanceEvent from './src/models/AttendanceEvent.js';
 import AttendanceSummary from './src/models/AttendanceSummary.js';
 import { calculateDistanceInMeters, validateEmployeeGeofence } from './src/utils/geofence.js';
+import { dropLegacyNonTenantIndexes, ensureDefaultTenant } from './src/utils/tenantBootstrap.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,11 +56,16 @@ const runGeofenceTestSuite = async () => {
     console.log('\n--- 2. Setting up Test Fixtures (Locations & Employees) ---');
 
     // Clean any prior test fixtures
-    await Location.deleteMany({ locationName: /^TEST_/ });
-    await Employee.deleteMany({ employeeId: /^TST/ });
-    await User.deleteMany({ email: /^test_/ });
+    await dropLegacyNonTenantIndexes();
+    const { tenant } = await ensureDefaultTenant();
+    const tenantId = tenant._id;
 
-    const shift = await Shift.findOne() || await Shift.create({
+    await Location.deleteMany({ tenantId, locationName: /^TEST_/ });
+    await Employee.deleteMany({ tenantId, employeeId: /^TST/ });
+    await User.deleteMany({ tenantId, email: /^test_/ });
+
+    const shift = await Shift.findOne({ tenantId }) || await Shift.create({
+      tenantId,
       shiftName: 'Test General Shift',
       shiftCode: 'TST-01',
       shiftType: 'GENERAL',
@@ -69,6 +75,7 @@ const runGeofenceTestSuite = async () => {
 
     // 1. Office Location (Radius 100m, Accuracy 50m)
     const testOffice = await Location.create({
+      tenantId,
       locationName: 'TEST_Lucknow_HQ',
       locationType: 'OFFICE',
       address: 'Hazratganj, Lucknow',
@@ -81,6 +88,7 @@ const runGeofenceTestSuite = async () => {
 
     // 2. WFH Location (Radius 150m, Accuracy 50m)
     const testWfh = await Location.create({
+      tenantId,
       locationName: 'TEST_Home_A',
       locationType: 'WFH',
       address: 'Gomti Nagar, Lucknow',
@@ -93,6 +101,7 @@ const runGeofenceTestSuite = async () => {
 
     // 3. Client Hotel Site (Radius 300m, Accuracy 60m)
     const testClientSite = await Location.create({
+      tenantId,
       locationName: 'TEST_Client_Hotel_ABC',
       locationType: 'CLIENT_SITE',
       address: 'Vipin Khand, Lucknow',
@@ -105,6 +114,7 @@ const runGeofenceTestSuite = async () => {
 
     // Employee 1: Standard Multi-location Employee
     const emp1 = await Employee.create({
+      tenantId,
       employeeId: 'TST001',
       fullName: 'Test Rahul Sharma',
       email: 'test_rahul@hrms.local',
@@ -118,11 +128,13 @@ const runGeofenceTestSuite = async () => {
 
     // Assign Office and WFH to Employee 1
     await EmployeeLocationAssignment.create({
+      tenantId,
       employeeId: emp1._id,
       locationId: testOffice._id,
       status: 'ACTIVE',
     });
     await EmployeeLocationAssignment.create({
+      tenantId,
       employeeId: emp1._id,
       locationId: testWfh._id,
       status: 'ACTIVE',
@@ -235,6 +247,7 @@ const runGeofenceTestSuite = async () => {
     const tomorrow = new Date(Date.now() + 86400000);
 
     const tempAsg = await EmployeeLocationAssignment.create({
+      tenantId,
       employeeId: emp1._id,
       locationId: testClientSite._id,
       validFrom: yesterday,
@@ -336,10 +349,12 @@ const runGeofenceTestSuite = async () => {
     await emp1.save();
 
     const superAdminUser = await User.create({
+      tenantId,
       email: 'test_superadmin_emp@hrms.local',
       password: 'Password@123',
       role: 'admin',
-      isSuperAdmin: true,
+      accessRole: 'OWNER',
+      isSuperAdmin: false,
       employee: emp1._id,
     });
 
@@ -357,10 +372,10 @@ const runGeofenceTestSuite = async () => {
     );
 
     // Clean up test fixtures
-    await Location.deleteMany({ locationName: /^TEST_/ });
-    await EmployeeLocationAssignment.deleteMany({ employeeId: emp1._id });
-    await Employee.deleteMany({ employeeId: /^TST/ });
-    await User.deleteMany({ email: /^test_/ });
+    await Location.deleteMany({ tenantId, locationName: /^TEST_/ });
+    await EmployeeLocationAssignment.deleteMany({ tenantId, employeeId: emp1._id });
+    await Employee.deleteMany({ tenantId, employeeId: /^TST/ });
+    await User.deleteMany({ tenantId, email: /^test_/ });
 
     console.log(`\n🎉 Test Suite Completed: ${passedTests}/${totalTests} Tests Passed!`);
 

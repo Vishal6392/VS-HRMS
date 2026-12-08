@@ -7,24 +7,40 @@ import {
   User,
   LogOut,
   Building2,
+  Globe,
+  CalendarOff,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useBrand } from '../../context/BrandContext';
+import { useLanguage } from '../../context/LanguageContext';
+import NotificationBell from '../common/NotificationBell';
 
 export const EmployeeLayout = () => {
-  const { user, logout } = useAuth();
+  const { user, tenant, features, logout } = useAuth();
+  const { branding } = useBrand();
+  const { language, toggleLanguage, t } = useLanguage();
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
   };
 
   const navItems = [
-    { label: 'Dashboard', to: '/employee/dashboard', icon: LayoutDashboard },
-    { label: 'Attendance', to: '/employee/attendance', icon: CalendarCheck },
-    { label: 'Breaks', to: '/employee/breaks', icon: Coffee },
-    { label: 'Profile', to: '/employee/profile', icon: User },
+    { label: t('dashboard'), to: '/employee/dashboard', icon: LayoutDashboard },
+    { label: t('attendance'), to: '/employee/attendance', icon: CalendarCheck },
+    { label: t('breaks'), to: '/employee/breaks', icon: Coffee },
+    ...(features?.leaveManagement !== false
+      ? [{ label: t('leaves'), to: '/employee/leaves', icon: CalendarOff }]
+      : []),
+    ...(features?.payroll
+      ? [{ label: t('payslips'), to: '/employee/payslips', icon: FileText }]
+      : []),
+    { label: t('profile'), to: '/employee/profile', icon: User },
   ];
+
+  const portalTitle = branding?.appName || t('brandDefault');
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col pb-20 sm:pb-0">
@@ -32,20 +48,38 @@ export const EmployeeLayout = () => {
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white shadow-sm">
-              <Building2 className="w-5 h-5" />
-            </div>
+            {branding?.logoUrl ? (
+              <img
+                src={branding.logoUrl}
+                alt={portalTitle}
+                className="w-10 h-10 rounded-xl object-contain bg-white p-1 border border-slate-200 shadow-xs"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white shadow-sm">
+                <Building2 className="w-5 h-5" />
+              </div>
+            )}
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-brand-600">
-                AV HRMS
+                {portalTitle} {tenant?.companyCode ? `· ${tenant.companyCode}` : ''}
               </div>
               <h1 className="text-sm font-bold text-slate-900 leading-tight">
-                {user?.employee?.fullName || 'Employee Portal'}
+                {user?.employee?.fullName || t('employeePortal')}
               </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            <NotificationBell />
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 flex items-center gap-1"
+            >
+              <Globe className="w-3.5 h-3.5 text-brand-600" />
+              {language === 'hi' ? 'हिं' : 'EN'}
+            </button>
+
             <div className="text-right hidden sm:block">
               <div className="text-xs font-medium text-slate-800">
                 {user?.employee?.department || 'Staff'}
@@ -59,11 +93,35 @@ export const EmployeeLayout = () => {
               type="button"
               onClick={handleLogout}
               className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-              title="Logout"
+              title={t('logout')}
             >
               <LogOut className="w-5 h-5" />
             </button>
           </div>
+        </div>
+        {/* Desktop Navigation Pills */}
+        <div className="hidden sm:block border-t border-slate-100 bg-slate-50/60">
+          <nav className="max-w-5xl mx-auto px-4 sm:px-6 flex items-center gap-1 py-1.5 overflow-x-auto">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                      isActive
+                        ? 'bg-brand-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    }`
+                  }
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </nav>
         </div>
       </header>
 
@@ -72,9 +130,15 @@ export const EmployeeLayout = () => {
         <Outlet />
       </main>
 
-      {/* Mobile Bottom Navigation Bar (Section 32) */}
+      {branding?.showPoweredByGridNest !== false && (
+        <footer className="hidden sm:block text-center py-3 text-[11px] text-slate-400">
+          {t('poweredByGridNest')}
+        </footer>
+      )}
+
+      {/* Mobile Bottom Navigation Bar */}
       <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 z-40 sm:hidden shadow-lg safe-bottom">
-        <div className="grid grid-cols-4 h-16">
+        <div className={`grid h-16 ${navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {navItems.map((item) => {
             const Icon = item.icon;
             return (

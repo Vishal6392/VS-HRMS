@@ -453,6 +453,7 @@ export const EmployeeDashboard = () => {
             summary={todayData?.summary}
             shift={todayData?.shift}
             onPunchSuccess={handlePunchSuccess}
+            onQrComplete={() => Promise.all([fetchTodayData(), fetchMonthlyData()])}
           />
         </div>
 

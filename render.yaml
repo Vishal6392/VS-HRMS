@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: av-hrms-attendance
+    name: gridnest-hrms
     env: node
     plan: free
     buildCommand: npm install && cd client && npm install --include=dev && npm run build && cd ../server && npm install
@@ -12,13 +12,17 @@ services:
         value: 10000
       - key: JWT_SECRET
         generateValue: true
+      - key: REFRESH_TOKEN_SECRET
+        generateValue: true
       - key: MONGODB_URI
+        sync: false
+      - key: CLIENT_URL
         sync: false
       - key: TZ
         value: Asia/Kolkata
       - key: SUPERADMIN_EMAIL
-        value: admin@hrms.local
+        sync: false
       - key: SUPERADMIN_PASSWORD
-        value: Admin@123
+        sync: false
       - key: SUPERADMIN_NAME
         value: Super Admin

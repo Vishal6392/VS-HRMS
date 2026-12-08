@@ -8,14 +8,14 @@ export default {
     extend: {
       colors: {
         brand: {
-          50: '#EEF2FF',
-          100: '#E0E7FF',
-          200: '#C7D2FE',
-          500: '#4F46E5',
-          600: '#4338CA',
-          700: '#3730A3',
-          800: '#312E81',
-          900: '#1E1B4B',
+          50: 'rgb(var(--brand-50-rgb, 238 242 255) / <alpha-value>)',
+          100: 'rgb(var(--brand-100-rgb, 224 231 255) / <alpha-value>)',
+          200: 'rgb(var(--brand-200-rgb, 199 210 254) / <alpha-value>)',
+          500: 'rgb(var(--brand-500-rgb, 79 70 229) / <alpha-value>)',
+          600: 'rgb(var(--brand-600-rgb, 67 56 202) / <alpha-value>)',
+          700: 'rgb(var(--brand-700-rgb, 55 48 163) / <alpha-value>)',
+          800: 'rgb(var(--brand-800-rgb, 49 46 129) / <alpha-value>)',
+          900: 'rgb(var(--brand-900-rgb, 30 27 75) / <alpha-value>)',
           navy: '#0F172A',
         },
         surface: {

@@ -17,12 +17,16 @@ import {
   getMonthLockStatus,
   finalizeMonth,
 } from '../controllers/reportController.js';
-import { protect, requireRole } from '../middleware/auth.js';
+import { protect } from '../middleware/auth.js';
+import {
+  requireCompanyOwnerOrHR,
+  requireFeature,
+  requireTenantAdmin,
+} from '../middleware/tenantScope.js';
 
 const router = express.Router();
 
-router.use(protect);
-router.use(requireRole('admin'));
+router.use(protect, requireTenantAdmin, requireFeature('customReports', 'Reports & Exports'));
 
 // Existing standard reports
 router.get('/daily', getDailyReport);
@@ -35,11 +39,11 @@ router.get('/location', getLocationAuditReport);
 
 // New HR Salary-Ready Reports
 router.get('/monthly-register', getMonthlyAttendanceRegister);
-router.get('/salary-summary', getMonthlySalarySummary);
+router.get('/salary-summary', requireFeature('payroll', 'Salary Summary'), getMonthlySalarySummary);
 
 // Salary Policy Configuration
 router.get('/policy', getSalaryPolicy);
-router.put('/policy', updateSalaryPolicy);
+router.put('/policy', requireCompanyOwnerOrHR, updateSalaryPolicy);
 
 // Attendance Adjustments
 router.get('/adjustments', getAttendanceAdjustments);
@@ -48,6 +52,6 @@ router.delete('/adjustments/:id', deleteAttendanceAdjustment);
 
 // Month Lock / Finalization & Exceptions
 router.get('/month-lock', getMonthLockStatus);
-router.post('/month-lock', finalizeMonth);
+router.post('/month-lock', requireCompanyOwnerOrHR, finalizeMonth);
 
 export default router;

@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   punchAttendance,
+  qrPunchAttendance,
   checkPunchLocation,
   getTodayAttendance,
   getMyAttendanceHistory,
@@ -8,21 +9,27 @@ import {
   getAttendanceDetail,
   adjustAttendance,
 } from '../controllers/attendanceController.js';
-import { protect, requireRole } from '../middleware/auth.js';
+import { protect } from '../middleware/auth.js';
+import {
+  requireFeature,
+  requireTenantAdmin,
+  requireTenantContext,
+} from '../middleware/tenantScope.js';
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect, requireTenantContext);
 
 // Employee attendance actions
 router.post('/check-location', checkPunchLocation);
 router.post('/punch', punchAttendance);
+router.post('/qr-punch', requireFeature('locationQrPunch', 'Location QR Punch'), qrPunchAttendance);
 router.get('/today', getTodayAttendance);
 router.get('/my-history', getMyAttendanceHistory);
 
-// Admin attendance actions
-router.get('/all', requireRole('admin'), getAllAttendance);
-router.get('/detail/:id', getAttendanceDetail); // Available to admin or owner
-router.put('/adjust/:id', requireRole('admin'), adjustAttendance);
+// Admin & Area Manager (scoped) attendance actions
+router.get('/all', requireTenantAdmin, getAllAttendance);
+router.get('/detail/:id', getAttendanceDetail); // Available to admin (in-scope) or employee owner
+router.put('/adjust/:id', requireTenantAdmin, adjustAttendance);
 
 export default router;

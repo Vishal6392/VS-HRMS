@@ -13,28 +13,42 @@ import {
   removeEmployeeLocationAssignment,
   toggleAssignmentStatus,
   updateEmployeeLocationPolicy,
+  getLocationQrCode,
+  rotateLocationQrCode,
+  updateLocationQrSettings,
 } from '../controllers/locationController.js';
-import { protect, requireRole } from '../middleware/auth.js';
+import { protect } from '../middleware/auth.js';
+import {
+  requireCompanyOwnerOrHR,
+  requireFeature,
+  requireTenantAdmin,
+  requireTenantContext,
+} from '../middleware/tenantScope.js';
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect, requireTenantContext);
 
-// Location Master Routes (Admin only)
+// Location Master Routes
 router.get('/', getLocations);
-router.post('/', requireRole('admin'), createLocation);
+router.post('/', requireCompanyOwnerOrHR, createLocation);
 router.get('/:id', getLocationById);
-router.put('/:id', requireRole('admin'), updateLocation);
-router.delete('/:id', requireRole('admin'), deleteLocation);
-router.patch('/:id/toggle-status', requireRole('admin'), toggleLocationStatus);
-router.get('/:id/assigned-employees', requireRole('admin'), getLocationAssignedEmployees);
+router.put('/:id', requireCompanyOwnerOrHR, updateLocation);
+router.delete('/:id', requireCompanyOwnerOrHR, deleteLocation);
+router.patch('/:id/toggle-status', requireCompanyOwnerOrHR, toggleLocationStatus);
+router.get('/:id/assigned-employees', requireTenantAdmin, getLocationAssignedEmployees);
 
-// Employee Location Assignment Routes (Admin only)
-router.get('/employee/:employeeId', requireRole('admin'), getEmployeeLocations);
-router.post('/employee/:employeeId', requireRole('admin'), assignLocationToEmployee);
-router.patch('/employee/:employeeId/policy', requireRole('admin'), updateEmployeeLocationPolicy);
-router.put('/assignment/:assignmentId', requireRole('admin'), updateEmployeeLocationAssignment);
-router.delete('/assignment/:assignmentId', requireRole('admin'), removeEmployeeLocationAssignment);
-router.patch('/assignment/:assignmentId/toggle-status', requireRole('admin'), toggleAssignmentStatus);
+// Location QR Code Generation & Rotation (Admin / Area Manager scoped)
+router.get('/:id/qr', requireTenantAdmin, requireFeature('locationQrPunch', 'Location QR Punch'), getLocationQrCode);
+router.post('/:id/qr/rotate', requireTenantAdmin, requireFeature('locationQrPunch', 'Location QR Punch'), rotateLocationQrCode);
+router.patch('/:id/qr-settings', requireCompanyOwnerOrHR, requireFeature('locationQrPunch', 'Location QR Punch'), updateLocationQrSettings);
+
+// Employee Location Assignment Routes
+router.get('/employee/:employeeId', requireTenantAdmin, getEmployeeLocations);
+router.post('/employee/:employeeId', requireTenantAdmin, assignLocationToEmployee);
+router.patch('/employee/:employeeId/policy', requireTenantAdmin, updateEmployeeLocationPolicy);
+router.put('/assignment/:assignmentId', requireTenantAdmin, updateEmployeeLocationAssignment);
+router.delete('/assignment/:assignmentId', requireTenantAdmin, removeEmployeeLocationAssignment);
+router.patch('/assignment/:assignmentId/toggle-status', requireTenantAdmin, toggleAssignmentStatus);
 
 export default router;

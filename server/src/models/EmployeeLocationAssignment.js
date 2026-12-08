@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const employeeLocationAssignmentSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     employeeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Employee',
@@ -38,7 +44,8 @@ const employeeLocationAssignmentSchema = new mongoose.Schema(
   }
 );
 
-employeeLocationAssignmentSchema.index({ employeeId: 1, locationId: 1 });
-employeeLocationAssignmentSchema.index({ employeeId: 1, status: 1 });
+employeeLocationAssignmentSchema.index({ tenantId: 1, employeeId: 1, locationId: 1 });
+employeeLocationAssignmentSchema.index({ tenantId: 1, employeeId: 1, status: 1 });
+employeeLocationAssignmentSchema.index({ tenantId: 1, locationId: 1, status: 1 });
 
 export default mongoose.model('EmployeeLocationAssignment', employeeLocationAssignmentSchema);

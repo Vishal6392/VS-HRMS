@@ -1,40 +1,256 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Employee from '../models/Employee.js';
+import Tenant from '../models/Tenant.js';
+import RefreshToken from '../models/RefreshToken.js';
+import PasswordResetOtp from '../models/PasswordResetOtp.js';
 import { logAudit } from '../services/auditService.js';
+import { ensureTenantSidecars, normalizeCompanyCode } from '../utils/tenantBootstrap.js';
+import { resolveAccessRole, ROLES } from '../middleware/tenantScope.js';
+import { sendTemplatedEmail } from '../services/emailService.js';
+import {
+  getJwtSecret,
+  getRefreshTokenSecret,
+  isProduction,
+  isPasswordAcceptable,
+  sha256Hex,
+  timingSafeHashEqual,
+} from '../config/securityConfig.js';
 
-const generateToken = (userId) => {
-  return jwt.sign({ id: userId }, process.env.JWT_SECRET || 'vs_hrms_jwt_secret_production_key_2026_987654321', {
-    expiresIn: '7d',
-  });
+export const REFRESH_COOKIE_NAME = 'gridnest_refresh_token';
+const ACCESS_TOKEN_TTL = process.env.ACCESS_TOKEN_EXPIRES_IN || '15m';
+const REFRESH_TOKEN_DAYS = Number(process.env.REFRESH_TOKEN_DAYS || 7);
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCK_DURATION_MS = 15 * 60 * 1000;
+const OTP_TTL_MS = 10 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
+
+const isUserSuperAdmin = (user) => resolveAccessRole(user) === ROLES.PLATFORM_SUPERADMIN;
+
+export const serializeTenantSummary = (tenant) => {
+  if (!tenant) return null;
+  return {
+    _id: tenant._id,
+    name: tenant.name,
+    slug: tenant.slug,
+    companyCode: tenant.companyCode,
+    status: tenant.status,
+    planCode: tenant.planCode,
+    limits: tenant.limits,
+    defaultLanguage: tenant.defaultLanguage || 'en',
+  };
 };
 
-export const login = async (req, res) => {
-  try {
-    const { email, password, identifier } = req.body;
-    const loginQuery = (identifier || email || '').trim();
+export const serializeBrandingSummary = (branding) => {
+  if (!branding) {
+    return {
+      appName: 'GridNest HRMS',
+      logoUrl: '',
+      primaryColor: '#4F46E5',
+      accentColor: '#0F172A',
+      loginTagline: 'Attendance & Workforce Management Portal',
+      emailHeaderText: 'GridNest HRMS',
+      showPoweredByGridNest: true,
+    };
+  }
+  return {
+    appName: branding.appName,
+    logoUrl: branding.logoUrl || '',
+    primaryColor: branding.primaryColor || '#4F46E5',
+    accentColor: branding.accentColor || '#0F172A',
+    loginTagline: branding.loginTagline || '',
+    emailHeaderText: branding.emailHeaderText || '',
+    showPoweredByGridNest: branding.showPoweredByGridNest !== false,
+  };
+};
 
-    if (!loginQuery || !password) {
-      return res.status(400).json({ success: false, message: 'Please provide both email/employee ID and password.' });
+export const serializeFeaturesSummary = (features) => {
+  if (!features) return null;
+  return {
+    leaveManagement: features.leaveManagement !== false,
+    payroll: features.payroll !== false,
+    whatsappAlerts: features.whatsappAlerts === true,
+    biometricSync: features.biometricSync !== false,
+    selfieVerification: features.selfieVerification !== false,
+    geofenceVerification: features.geofenceVerification !== false,
+    locationQrPunch: features.locationQrPunch !== false,
+    bilingualUi: features.bilingualUi !== false,
+    customReports: features.customReports !== false,
+  };
+};
+
+export const formatUserResponse = (user, { tenant = null, impersonation = null } = {}) => {
+  const actualRole = resolveAccessRole(user);
+  const isPlatform = actualRole === ROLES.PLATFORM_SUPERADMIN;
+  const effectiveRole = impersonation?.active ? ROLES.OWNER : actualRole;
+  const preferredLang = user.preferredLanguage || 'auto';
+  const effectiveLanguage =
+    preferredLang === 'en' || preferredLang === 'hi'
+      ? preferredLang
+      : tenant?.defaultLanguage || 'en';
+
+  const fullName =
+    isPlatform && !impersonation?.active
+      ? process.env.SUPERADMIN_NAME || user.name || 'Platform Super Admin'
+      : user.name || (user.employee ? user.employee.fullName : user.email);
+
+  return {
+    _id: user._id,
+    email: user.email,
+    role: user.role,
+    accessRole: effectiveRole,
+    actualAccessRole: actualRole,
+    isSuperAdmin: isPlatform,
+    isPlatformSuperAdmin: isPlatform,
+    adminType: isPlatform
+      ? 'superadmin'
+      : user.adminType === 'superadmin'
+      ? 'superadmin'
+      : user.role === 'admin'
+      ? 'admin'
+      : null,
+    tenantId: tenant?._id || user.tenantId || null,
+    managedLocationIds: user.managedLocationIds || [],
+    preferredLanguage: preferredLang,
+    effectiveLanguage,
+    mustChangePassword: Boolean(user.mustChangePassword),
+    fullName,
+    employee: user.employee,
+  };
+};
+
+export const generateAccessToken = (userId, extraClaims = {}, expiresIn = ACCESS_TOKEN_TTL) => {
+  return jwt.sign({ id: userId, ...extraClaims }, getJwtSecret(), { expiresIn });
+};
+
+/**
+ * Shared credential lookup helper supporting optional companyCode disambiguation.
+ */
+const resolveUserByCredentialsIdentifier = async (identifier, companyCode = '') => {
+  const cleanId = String(identifier || '').trim();
+  const lowerEmail = cleanId.toLowerCase();
+  const upperEmpId = cleanId.toUpperCase();
+  const normalizedCode = normalizeCompanyCode(companyCode);
+
+  if (normalizedCode) {
+    const tenant = await Tenant.findOne({ companyCode: normalizedCode });
+    if (!tenant) {
+      return { user: null, tenant: null, reason: 'TENANT_CODE_NOT_FOUND' };
     }
 
-    // Try finding by Email first
-    let user = await User.findOne({ email: loginQuery.toLowerCase() }).populate({
+    let user = await User.findOne({ tenantId: tenant._id, email: lowerEmail }).populate({
       path: 'employee',
       populate: { path: 'assignedShift' },
     });
 
-    // If not found by email, try finding Employee by employeeId
     if (!user) {
-      const emp = await Employee.findOne({ employeeId: loginQuery.toUpperCase() });
-      if (emp && emp.user) {
-        user = await User.findById(emp.user).populate({
+      const emp = await Employee.findOne({ tenantId: tenant._id, employeeId: upperEmpId });
+      if (emp?.user) {
+        user = await User.findOne({ _id: emp.user, tenantId: tenant._id }).populate({
           path: 'employee',
           populate: { path: 'assignedShift' },
         });
       }
     }
 
+    return { user, tenant };
+  }
+
+  // Without companyCode: check email across users, or employeeId across employees
+  let candidates = await User.find({ email: lowerEmail }).populate({
+    path: 'employee',
+    populate: { path: 'assignedShift' },
+  });
+
+  if (candidates.length === 0) {
+    const empMatches = await Employee.find({ employeeId: upperEmpId }).select('user').lean();
+    const userIds = empMatches.map((e) => e.user).filter(Boolean);
+    if (userIds.length > 0) {
+      candidates = await User.find({ _id: { $in: userIds } }).populate({
+        path: 'employee',
+        populate: { path: 'assignedShift' },
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { user: null, tenant: null };
+  }
+
+  if (candidates.length > 1) {
+    return { user: null, ambiguous: true };
+  }
+
+  const resolvedUser = candidates[0];
+  const resolvedTenant = resolvedUser.tenantId ? await Tenant.findById(resolvedUser.tenantId) : null;
+  return { user: resolvedUser, tenant: resolvedTenant };
+};
+
+const loadTenantPayloadForUser = async (user, prefetchedTenant = null) => {
+  if (!user || isUserSuperAdmin(user) || !user.tenantId) {
+    return { tenant: null, branding: null, features: null };
+  }
+  const tenant = prefetchedTenant || (await Tenant.findById(user.tenantId));
+  if (!tenant) {
+    return { tenant: null, branding: null, features: null };
+  }
+  const { branding, features } = await ensureTenantSidecars(tenant);
+  return { tenant, branding, features };
+};
+
+const getRefreshCookieOptions = (includeMaxAge = true) => {
+  const opts = {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProduction(),
+    path: '/api/auth',
+  };
+  if (includeMaxAge) {
+    opts.maxAge = REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000;
+  }
+  return opts;
+};
+
+const issueRefreshToken = async (userId, req) => {
+  const jti = crypto.randomBytes(24).toString('hex');
+  const rawToken = jwt.sign({ id: userId, jti }, getRefreshTokenSecret(), {
+    expiresIn: `${REFRESH_TOKEN_DAYS}d`,
+  });
+  const tokenHash = sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+
+  await RefreshToken.create({
+    user: userId,
+    tokenHash,
+    expiresAt,
+    createdByIp: req.ip || '',
+    userAgent: (req.headers['user-agent'] || '').slice(0, 200),
+  });
+
+  return { rawToken, tokenHash };
+};
+
+export const login = async (req, res) => {
+  try {
+    const { email, password, identifier, companyCode } = req.body;
+    const loginQuery = (identifier || email || '').trim();
+
+    if (!loginQuery || !password) {
+      return res.status(400).json({ success: false, message: 'Please provide both email/employee ID and password.' });
+    }
+
+    const lookup = await resolveUserByCredentialsIdentifier(loginQuery, companyCode);
+
+    if (lookup.ambiguous) {
+      return res.status(409).json({
+        success: false,
+        code: 'COMPANY_CODE_REQUIRED',
+        message: 'Multiple companies match this login ID. Please enter your Company Code.',
+      });
+    }
+
+    const user = lookup.user;
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid email/employee ID or password.' });
     }
@@ -43,19 +259,57 @@ export const login = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Your account is currently deactivated.' });
     }
 
+    if (user.isLocked()) {
+      const minsLeft = Math.ceil((user.lockUntil.getTime() - Date.now()) / 60000);
+      return res.status(423).json({
+        success: false,
+        message: `Account temporarily locked after repeated failed attempts. Try again in ${minsLeft} minute(s).`,
+      });
+    }
+
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
+      user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
+      if (user.failedLoginAttempts >= MAX_FAILED_ATTEMPTS) {
+        user.lockUntil = new Date(Date.now() + LOCK_DURATION_MS);
+      }
+      await user.save();
+
       return res.status(401).json({ success: false, message: 'Invalid email/employee ID or password.' });
     }
 
+    const { tenant, branding, features } = await loadTenantPayloadForUser(user, lookup.tenant);
+
+    if (!isUserSuperAdmin(user)) {
+      if (!tenant) {
+        return res.status(403).json({
+          success: false,
+          code: 'NO_TENANT_ASSIGNED',
+          message: 'Account is not linked to an active company workspace.',
+        });
+      }
+      if (tenant.status === 'SUSPENDED') {
+        return res.status(403).json({
+          success: false,
+          code: 'TENANT_SUSPENDED',
+          message: tenant.suspendedReason || 'Company workspace is suspended. Contact platform administrator.',
+        });
+      }
+    }
+
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     user.lastLogin = new Date();
     await user.save();
 
-    const token = generateToken(user._id);
+    const token = generateAccessToken(user._id);
+    const { rawToken: refreshToken } = await issueRefreshToken(user._id, req);
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
 
     if (user.role === 'admin') {
       await logAudit({
         req,
+        tenantId: tenant?._id || null,
         performedBy: user._id,
         performedByName: user.employee ? user.employee.fullName : user.email,
         action: 'ADMIN_LOGIN',
@@ -63,26 +317,207 @@ export const login = async (req, res) => {
       });
     }
 
-    const superAdminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const isSuper = user.isSuperAdmin === true || (user.role === 'admin' && user.email.toLowerCase() === superAdminEmail);
-    const fullName = isSuper
-      ? (process.env.SUPERADMIN_NAME || user.name || 'Super Admin')
-      : (user.name || (user.employee ? user.employee.fullName : user.email));
-
     res.json({
       success: true,
       message: 'Login successful',
       token,
-      user: {
-        _id: user._id,
-        email: user.email,
-        role: user.role,
-        isSuperAdmin: isSuper,
-        adminType: isSuper ? 'superadmin' : (user.adminType === 'superadmin' ? 'superadmin' : (user.role === 'admin' ? 'admin' : null)),
-        fullName,
-        employee: user.employee,
-      },
+      user: formatUserResponse(user, { tenant }),
+      tenant: serializeTenantSummary(tenant),
+      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      features: serializeFeaturesSummary(features),
+      impersonation: null,
     });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const refreshAccessToken = async (req, res) => {
+  try {
+    const rawRefresh = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (!rawRefresh) {
+      return res.status(401).json({ success: false, message: 'No refresh session found.' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(rawRefresh, getRefreshTokenSecret());
+    } catch {
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Invalid or expired refresh session.' });
+    }
+
+    const tokenHash = sha256Hex(rawRefresh);
+    const stored = await RefreshToken.findOne({ tokenHash });
+
+    if (!stored) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Refresh session not recognized.' });
+    }
+
+    // Reuse detection: if an already-revoked token is replayed, revoke all tokens for this user
+    if (stored.revokedAt) {
+      await RefreshToken.updateMany({ user: stored.user, revokedAt: null }, { $set: { revokedAt: new Date() } });
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Refresh session revoked for security. Please log in again.' });
+    }
+
+    if (stored.expiresAt.getTime() <= Date.now()) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Refresh session expired.' });
+    }
+
+    const user = await User.findById(decoded.id).populate({
+      path: 'employee',
+      populate: { path: 'assignedShift' },
+    });
+
+    if (!user || !user.isActive) {
+      await RefreshToken.updateMany({ user: stored.user, revokedAt: null }, { $set: { revokedAt: new Date() } });
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Account unavailable.' });
+    }
+
+    if (user.passwordChangedAt && decoded.iat && decoded.iat * 1000 < user.passwordChangedAt.getTime() - 1000) {
+      stored.revokedAt = new Date();
+      await stored.save();
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(401).json({ success: false, message: 'Session invalidated after password update.' });
+    }
+
+    const { tenant, branding, features } = await loadTenantPayloadForUser(user);
+    if (!isUserSuperAdmin(user) && tenant?.status === 'SUSPENDED') {
+      await RefreshToken.updateMany({ user: stored.user, revokedAt: null }, { $set: { revokedAt: new Date() } });
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+      return res.status(403).json({
+        success: false,
+        code: 'TENANT_SUSPENDED',
+        message: tenant.suspendedReason || 'Company workspace is suspended.',
+      });
+    }
+
+    // Rotate refresh token
+    const { rawToken: nextRefresh, tokenHash: nextHash } = await issueRefreshToken(user._id, req);
+    stored.revokedAt = new Date();
+    stored.replacedByTokenHash = nextHash;
+    await stored.save();
+
+    const accessToken = generateAccessToken(user._id);
+    res.cookie(REFRESH_COOKIE_NAME, nextRefresh, getRefreshCookieOptions());
+
+    res.json({
+      success: true,
+      token: accessToken,
+      user: formatUserResponse(user, { tenant }),
+      tenant: serializeTenantSummary(tenant),
+      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      features: serializeFeaturesSummary(features),
+      impersonation: null,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const logout = async (req, res) => {
+  try {
+    const rawRefresh = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (rawRefresh) {
+      await RefreshToken.findOneAndUpdate(
+        { tokenHash: sha256Hex(rawRefresh), revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+    }
+    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+    res.json({ success: true, message: 'Logged out successfully.' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const GENERIC_OTP_RESPONSE =
+  'If an eligible account matches this Email or Employee ID, a 6-digit verification code has been issued (valid for 10 minutes).';
+
+export const requestForgotPasswordOtp = async (req, res) => {
+  try {
+    const cleanId = String(req.body.identifier || '').trim();
+    const companyCode = req.body.companyCode || '';
+    if (!cleanId) {
+      return res.status(400).json({ success: false, message: 'Please provide your Email or Employee ID.' });
+    }
+
+    const lookup = await resolveUserByCredentialsIdentifier(cleanId, companyCode);
+    if (lookup.ambiguous) {
+      return res.status(409).json({
+        success: false,
+        code: 'COMPANY_CODE_REQUIRED',
+        message: 'Multiple companies match this login ID. Please enter your Company Code.',
+      });
+    }
+
+    const user = lookup.user;
+    const tenant = lookup.tenant;
+
+    // Do not leak existence or role; admins managed externally simply do not receive public OTPs
+    if (
+      !user ||
+      !user.isActive ||
+      user.role === 'admin' ||
+      isUserSuperAdmin(user) ||
+      (tenant && tenant.status === 'SUSPENDED')
+    ) {
+      return res.json({ success: true, message: GENERIC_OTP_RESPONSE });
+    }
+
+    // Invalidate prior unused OTPs for this user
+    await PasswordResetOtp.updateMany(
+      { user: user._id, usedAt: null },
+      { $set: { usedAt: new Date() } }
+    );
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = sha256Hex(`${getJwtSecret()}:${user._id}:${otp}`);
+
+    await PasswordResetOtp.create({
+      user: user._id,
+      otpHash,
+      expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      requestedByIp: req.ip || '',
+    });
+
+    if (!isProduction()) {
+      console.log(`🔑 [DEV/TEST OTP] Password reset code for ${user.email}: ${otp}`);
+    }
+    if (process.env.NODE_ENV === 'test') {
+      globalThis.__gridnestTestLastOtp = { userId: String(user._id), email: user.email, otp };
+    }
+
+    // Dispatch transactional OTP email (EN/HI based on user/tenant preference)
+    let branding = null;
+    if (tenant) {
+      const sidecars = await ensureTenantSidecars(tenant);
+      branding = sidecars.branding;
+    }
+    const lang =
+      user.preferredLanguage === 'hi' || (user.preferredLanguage === 'auto' && tenant?.defaultLanguage === 'hi')
+        ? 'hi'
+        : 'en';
+
+    await sendTemplatedEmail({
+      tenantId: user.tenantId || null,
+      to: user.email,
+      templateKey: 'OTP_RESET',
+      language: lang,
+      branding,
+      companyName: tenant?.name || 'GridNest HRMS',
+      data: {
+        fullName: user.employee?.fullName || user.name || user.email,
+        otp,
+      },
+      metadata: { userId: String(user._id) },
+    });
+
+    return res.json({ success: true, message: GENERIC_OTP_RESPONSE });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -90,51 +525,67 @@ export const login = async (req, res) => {
 
 export const verifyForgotPassword = async (req, res) => {
   try {
-    const { identifier, mobile } = req.body;
-    const cleanId = (identifier || '').trim();
-    const cleanMobile = (mobile || '').replace(/\D/g, '');
+    const cleanId = String(req.body.identifier || '').trim();
+    const cleanOtp = String(req.body.otp || '').trim();
+    const companyCode = req.body.companyCode || '';
 
-    if (!cleanId) {
-      return res.status(400).json({ success: false, message: 'Please provide Email or Employee ID.' });
-    }
-
-    let user = await User.findOne({ email: cleanId.toLowerCase() }).populate('employee');
-    if (!user) {
-      const emp = await Employee.findOne({ employeeId: cleanId.toUpperCase() }).populate('assignedShift');
-      if (emp && emp.user) {
-        user = await User.findById(emp.user).populate('employee');
-      }
-    }
-
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'No registered account found with this Email or Employee ID.' });
-    }
-
-    // SuperAdmin credentials cannot be reset from public UI
-    if (user.role === 'admin') {
-      return res.status(403).json({
+    if (!cleanId || !cleanOtp) {
+      return res.status(400).json({
         success: false,
-        message: 'SuperAdmin credentials cannot be reset from this form. Please update SUPERADMIN_PASSWORD in Render Environment Variables.',
+        message: 'Please provide your Email/Employee ID and the 6-digit OTP code.',
       });
     }
 
-    const emp = user.employee;
-    if (emp && cleanMobile) {
-      const empMobileDigits = (emp.mobile || '').replace(/\D/g, '');
-      if (empMobileDigits && !empMobileDigits.endsWith(cleanMobile.slice(-4)) && !empMobileDigits.includes(cleanMobile)) {
-        return res.status(400).json({ success: false, message: 'Mobile number does not match registered employee records.' });
-      }
+    const lookup = await resolveUserByCredentialsIdentifier(cleanId, companyCode);
+    if (lookup.ambiguous) {
+      return res.status(409).json({
+        success: false,
+        code: 'COMPANY_CODE_REQUIRED',
+        message: 'Multiple companies match this login ID. Please enter your Company Code.',
+      });
     }
 
+    const user = lookup.user;
+    if (!user || !user.isActive || user.role === 'admin' || isUserSuperAdmin(user)) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired verification code.' });
+    }
+
+    const record = await PasswordResetOtp.findOne({
+      user: user._id,
+      usedAt: null,
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+
+    if (!record || record.attempts >= record.maxAttempts) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code. Please request a new code.',
+      });
+    }
+
+    const expectedHash = sha256Hex(`${getJwtSecret()}:${user._id}:${cleanOtp}`);
+    const matched = timingSafeHashEqual(expectedHash, record.otpHash);
+
+    if (!matched) {
+      record.attempts += 1;
+      await record.save();
+      return res.status(400).json({ success: false, message: 'Invalid or expired verification code.' });
+    }
+
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    record.resetTokenHash = sha256Hex(`${getJwtSecret()}:${resetToken}`);
+    record.resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+    await record.save();
+
+    const emp = user.employee;
     res.json({
       success: true,
-      message: 'Identity verified successfully.',
+      message: 'OTP verified. You may now set a new password.',
+      resetToken,
       user: {
         fullName: emp ? emp.fullName : user.email,
-        employeeId: emp ? emp.employeeId : 'ADMIN',
-        email: user.email,
-        department: emp ? emp.department : 'Administration',
-        mobileMasked: emp?.mobile ? emp.mobile.slice(0, 4) + '••••' + emp.mobile.slice(-4) : 'Verified',
+        employeeId: emp ? emp.employeeId : 'USER',
+        department: emp ? emp.department : 'Staff',
       },
     });
   } catch (error) {
@@ -144,46 +595,61 @@ export const verifyForgotPassword = async (req, res) => {
 
 export const resetForgotPassword = async (req, res) => {
   try {
-    const { identifier, newPassword } = req.body;
-    const cleanId = (identifier || '').trim();
+    const { resetToken, newPassword } = req.body;
 
-    if (!cleanId || !newPassword) {
-      return res.status(400).json({ success: false, message: 'Please provide identifier and new password.' });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
-    }
-
-    let user = await User.findOne({ email: cleanId.toLowerCase() });
-    if (!user) {
-      const emp = await Employee.findOne({ employeeId: cleanId.toUpperCase() });
-      if (emp && emp.user) {
-        user = await User.findById(emp.user);
-      }
-    }
-
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User account not found.' });
-    }
-
-    // SuperAdmin is protected from public UI reset
-    if (user.role === 'admin') {
-      return res.status(403).json({
+    if (!resetToken || !newPassword) {
+      return res.status(400).json({
         success: false,
-        message: 'SuperAdmin credentials are securely managed via Render Environment Variables (SUPERADMIN_PASSWORD). Direct reset from website UI is disabled for security.',
+        message: 'A valid reset token and new password are required.',
       });
     }
 
+    const pwCheck = isPasswordAcceptable(newPassword);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ success: false, message: pwCheck.message });
+    }
+
+    const tokenHash = sha256Hex(`${getJwtSecret()}:${String(resetToken).trim()}`);
+    const record = await PasswordResetOtp.findOne({
+      resetTokenHash: tokenHash,
+      usedAt: null,
+      resetTokenExpiresAt: { $gt: new Date() },
+    });
+
+    if (!record) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid, expired, or already-used password reset token.',
+      });
+    }
+
+    const user = await User.findById(record.user);
+    if (!user || !user.isActive || user.role === 'admin' || isUserSuperAdmin(user)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Password reset not permitted for this account.',
+      });
+    }
+
+    // Mark token consumed atomically before saving password
+    record.usedAt = new Date();
+    await record.save();
+
     user.password = newPassword;
+    user.mustChangePassword = false;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     await user.save();
+
+    await RefreshToken.updateMany({ user: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
 
     await logAudit({
       req,
+      tenantId: user.tenantId || null,
       performedBy: user._id,
       performedByName: user.email,
       action: 'PASSWORD_RESET',
-      details: `Password reset via self-service verification for ${user.email}`,
+      details: `OTP-verified password reset completed for ${user.email}`,
     });
 
     res.json({
@@ -199,30 +665,87 @@ export const getMe = async (req, res) => {
   try {
     const user = await User.findById(req.user._id).populate({
       path: 'employee',
-      populate: { path: 'assignedShift' },
+      populate: [
+        { path: 'assignedShift' },
+        { path: 'primaryLocationId', select: 'locationName locationCode locationType' },
+        { path: 'reportingManagerId', select: 'fullName employeeId' },
+      ],
     });
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    const superAdminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const isSuper = user.isSuperAdmin === true || (user.role === 'admin' && user.email.toLowerCase() === superAdminEmail);
-    const fullName = isSuper
-      ? (process.env.SUPERADMIN_NAME || user.name || 'Super Admin')
-      : (user.name || (user.employee ? user.employee.fullName : user.email));
+    const tenant = req.tenant || null;
+    const branding = req.branding || null;
+    const features = req.features || null;
 
     res.json({
       success: true,
-      user: {
-        _id: user._id,
-        email: user.email,
-        role: user.role,
-        isSuperAdmin: isSuper,
-        adminType: isSuper ? 'superadmin' : (user.adminType === 'superadmin' ? 'superadmin' : (user.role === 'admin' ? 'admin' : null)),
-        fullName,
-        employee: user.employee,
-      },
+      user: formatUserResponse(user, { tenant, impersonation: req.impersonation }),
+      tenant: serializeTenantSummary(tenant),
+      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      features: serializeFeaturesSummary(features),
+      impersonation: req.impersonation || null,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updatePreferences = async (req, res) => {
+  try {
+    const { preferredLanguage } = req.body;
+    if (!['auto', 'en', 'hi'].includes(preferredLanguage)) {
+      return res.status(400).json({
+        success: false,
+        message: "preferredLanguage must be 'auto', 'en', or 'hi'.",
+      });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { preferredLanguage } },
+      { new: true }
+    ).populate({
+      path: 'employee',
+      populate: [
+        { path: 'assignedShift' },
+        { path: 'primaryLocationId', select: 'locationName locationCode locationType' },
+      ],
+    });
+
+    res.json({
+      success: true,
+      message: 'Language preference updated.',
+      user: formatUserResponse(user, { tenant: req.tenant, impersonation: req.impersonation }),
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const exitImpersonation = async (req, res) => {
+  try {
+    if (!req.impersonation?.active) {
+      return res.status(400).json({ success: false, message: 'Not currently in a support impersonation session.' });
+    }
+
+    await logAudit({
+      req,
+      tenantId: req.impersonation.tenantId,
+      performedBy: req.user._id,
+      performedByName: req.user.email,
+      action: 'END_TENANT_IMPERSONATION',
+      targetModel: 'Tenant',
+      targetId: req.impersonation.tenantId,
+      targetIdentifier: req.impersonation.companyCode,
+      details: `Platform SuperAdmin exited support impersonation for ${req.impersonation.companyName}`,
+    });
+
+    res.json({
+      success: true,
+      message: 'Exited support impersonation session.',
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -236,30 +759,57 @@ export const changePassword = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide current and new password.' });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
-    }
-
-    const superAdminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const isSuper = req.user.isSuperAdmin === true || (req.user.role === 'admin' && req.user.email.toLowerCase() === superAdminEmail);
-
-    if (isSuper) {
-      return res.status(403).json({
+    if (currentPassword === newPassword) {
+      return res.status(400).json({
         success: false,
-        message: 'SuperAdmin password is managed directly via Render Environment Variables (SUPERADMIN_PASSWORD).',
+        message: 'New password must be different from your current password.',
       });
     }
 
-    const user = await User.findById(req.user._id);
+    const pwCheck = isPasswordAcceptable(newPassword);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ success: false, message: pwCheck.message });
+    }
+
+    if (isUserSuperAdmin(req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: 'SuperAdmin password is managed directly via Environment Variables (SUPERADMIN_PASSWORD).',
+      });
+    }
+
+    const user = await User.findById(req.user._id).populate({
+      path: 'employee',
+      populate: { path: 'assignedShift' },
+    });
     const isMatch = await user.comparePassword(currentPassword);
     if (!isMatch) {
       return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
     }
 
     user.password = newPassword;
+    user.mustChangePassword = false;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
     await user.save();
 
-    res.json({ success: true, message: 'Password updated successfully.' });
+    // Rotate session so active user stays signed in cleanly after forced password update
+    await RefreshToken.updateMany({ user: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    const accessToken = generateAccessToken(user._id);
+    const { rawToken: nextRefresh } = await issueRefreshToken(user._id, req);
+    res.cookie(REFRESH_COOKIE_NAME, nextRefresh, getRefreshCookieOptions());
+
+    const { tenant, branding, features } = await loadTenantPayloadForUser(user, req.tenant);
+
+    res.json({
+      success: true,
+      message: 'Password updated successfully.',
+      token: accessToken,
+      user: formatUserResponse(user, { tenant }),
+      tenant: serializeTenantSummary(tenant),
+      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      features: serializeFeaturesSummary(features),
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

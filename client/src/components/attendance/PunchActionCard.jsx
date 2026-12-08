@@ -9,13 +9,18 @@ import {
   AlertCircle,
   Clock,
   ShieldCheck,
+  QrCode,
 } from 'lucide-react';
 import Card from '../common/Card';
 import Button from '../common/Button';
 import PunchVerificationModal from './PunchVerificationModal';
+import LocationQrPunchModal from './LocationQrPunchModal';
+import { useAuth } from '../../context/AuthContext';
 
-export const PunchActionCard = ({ summary, shift, onPunchSuccess }) => {
+export const PunchActionCard = ({ summary, shift, onPunchSuccess, onQrComplete }) => {
+  const { features } = useAuth();
   const [activePunchType, setActivePunchType] = useState(null); // 'CHECK_IN' | 'CHECK_OUT'
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [isBreakSubmitting, setIsBreakSubmitting] = useState(false);
   const [breakError, setBreakError] = useState(null);
 
@@ -160,17 +165,30 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess }) => {
 
         {/* Main Action Buttons Area */}
         <div className="flex flex-col sm:flex-row gap-3">
-          {/* 1. If not checked in: [ CHECK IN ] */}
+          {/* 1. If not checked in: [ CHECK IN ] + optional Location QR */}
           {!hasCheckedIn && (
-            <Button
-              variant="success"
-              size="xl"
-              onClick={() => handleOpenVerification('CHECK_IN')}
-              icon={LogIn}
-              className="w-full text-base py-4 shadow-emerald-500/20 shadow-lg font-bold"
-            >
-              CHECK IN NOW
-            </Button>
+            <>
+              <Button
+                variant="success"
+                size="xl"
+                onClick={() => handleOpenVerification('CHECK_IN')}
+                icon={LogIn}
+                className="flex-1 text-base py-4 shadow-emerald-500/20 shadow-lg font-bold"
+              >
+                CHECK IN NOW
+              </Button>
+              {features?.locationQrPunch !== false && (
+                <Button
+                  variant="outline"
+                  size="xl"
+                  onClick={() => setQrModalOpen(true)}
+                  icon={QrCode}
+                  className="sm:w-auto text-sm py-4 border-brand-300 text-brand-700 hover:bg-brand-50 font-semibold"
+                >
+                  Scan Location QR
+                </Button>
+              )}
+            </>
           )}
 
           {/* 2. If working: [ START BREAK ] and [ CHECK OUT ] */}
@@ -196,6 +214,18 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess }) => {
               >
                 CHECK OUT
               </Button>
+
+              {features?.locationQrPunch !== false && (
+                <Button
+                  variant="outline"
+                  size="lg"
+                  onClick={() => setQrModalOpen(true)}
+                  icon={QrCode}
+                  className="py-3.5 border-brand-300 text-brand-700 hover:bg-brand-50 font-semibold"
+                >
+                  QR Out
+                </Button>
+              )}
             </>
           )}
 
@@ -237,12 +267,20 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess }) => {
         </div>
       </Card>
 
-      {/* Unified Punch & Camera Verification Modal */}
       <PunchVerificationModal
         isOpen={!!activePunchType}
         onClose={handleCloseVerification}
         actionType={activePunchType || 'CHECK_IN'}
         onSubmitPunch={onPunchSuccess}
+      />
+
+      <LocationQrPunchModal
+        isOpen={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        eventType={hasCheckedIn ? 'CHECK_OUT' : 'CHECK_IN'}
+        onSuccess={() => {
+          onQrComplete?.();
+        }}
       />
     </>
   );

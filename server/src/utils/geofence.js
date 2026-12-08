@@ -85,8 +85,9 @@ export const validateEmployeeGeofence = async ({
   const currentLng = Number(longitude);
   const currentAccuracy = Number(accuracy) || 0;
 
-  // 2. Fetch all active assignments for this employee
+  // 2. Fetch all active assignments for this employee within the same tenant
   const assignments = await EmployeeLocationAssignment.find({
+    ...(employee.tenantId ? { tenantId: employee.tenantId } : {}),
     employeeId: employee._id,
     status: 'ACTIVE',
   }).populate('locationId');
@@ -99,6 +100,9 @@ export const validateEmployeeGeofence = async ({
   for (const asg of assignments) {
     const loc = asg.locationId;
     if (!loc || loc.status !== 'ACTIVE') {
+      continue;
+    }
+    if (employee.tenantId && loc.tenantId && String(loc.tenantId) !== String(employee.tenantId)) {
       continue;
     }
 

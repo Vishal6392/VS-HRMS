@@ -2,6 +2,7 @@ import AuditLog from '../models/AuditLog.js';
 
 export const logAudit = async ({
   req,
+  tenantId,
   performedBy,
   performedByName,
   action,
@@ -15,9 +16,12 @@ export const logAudit = async ({
   try {
     const ipAddress = req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '';
     const userAgent = req?.headers?.['user-agent'] || '';
+    const resolvedTenantId =
+      tenantId !== undefined ? tenantId : (req?.tenantId || req?.user?.tenantId || null);
 
     await AuditLog.create({
-      performedBy: performedBy || req?.user?._id,
+      tenantId: resolvedTenantId,
+      performedBy: performedBy || req?.user?._id || null,
       performedByName: performedByName || req?.user?.fullName || req?.user?.email || 'Admin',
       action,
       targetRecord: {
@@ -25,7 +29,9 @@ export const logAudit = async ({
         id: targetId ? targetId.toString() : '',
         identifier: targetIdentifier,
       },
-      details,
+      details: req?.impersonation?.active
+        ? `[Support Impersonation: ${req.impersonation.reason}] ${details}`
+        : details,
       beforeValue,
       afterValue,
       ipAddress,

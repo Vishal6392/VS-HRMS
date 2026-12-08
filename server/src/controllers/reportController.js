@@ -6,24 +6,60 @@ import SalaryAttendancePolicy from '../models/SalaryAttendancePolicy.js';
 import AttendanceAdjustment from '../models/AttendanceAdjustment.js';
 import PayrollMonthLock from '../models/PayrollMonthLock.js';
 import { logAudit } from '../services/auditService.js';
+import { assertMonthOpen } from '../utils/monthLockGuard.js';
 import {
   loadRosterContext,
   resolveExpectedSchedule,
   resolveDayAttendance,
   getDayNameFromYMD,
 } from '../services/rosterEngine.js';
+import {
+  getScopedEmployeeIdsForAreaManager,
+  isEmployeeInScope,
+} from '../middleware/tenantScope.js';
+
+const buildScopedEmpQuery = async (req, { department, designation, employeeId, shift } = {}) => {
+  const adminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
+  const empQuery = {
+    tenantId: req.tenantId,
+    employmentStatus: 'ACTIVE',
+    employeeId: { $ne: 'ADM001' },
+    ...(adminEmail ? { email: { $ne: adminEmail } } : {}),
+  };
+
+  if (department) empQuery.department = department;
+  if (designation) empQuery.designation = designation;
+  if (shift) empQuery.assignedShift = shift;
+
+  const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+  if (employeeId) {
+    if (scopedIds !== null && !scopedIds.includes(String(employeeId))) {
+      return { empQuery: null };
+    }
+    empQuery._id = employeeId;
+  } else if (scopedIds !== null) {
+    empQuery._id = { $in: scopedIds };
+  }
+
+  return { empQuery, scopedIds };
+};
 
 export const getDailyReport = async (req, res) => {
   try {
     const { date, department, shift, status } = req.query;
     const targetDate = date || new Date().toISOString().split('T')[0];
 
-    const query = { attendanceDate: targetDate };
+    const query = { tenantId: req.tenantId, attendanceDate: targetDate };
     if (shift) query.shift = shift;
     if (status) query.status = status;
 
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
+
     let records = await AttendanceSummary.find(query)
-      .populate('employee', 'employeeId fullName department designation mobile assignedShift weeklyOffDays')
+      .populate('employee', 'employeeId fullName department designation mobile assignedShift weeklyOffDays email')
       .populate('shift', 'shiftName shiftCode startTime endTime shiftType')
       .populate('events')
       .sort({ 'employee.fullName': 1 });
@@ -37,11 +73,12 @@ export const getDailyReport = async (req, res) => {
       startDate: targetDate,
       endDate: targetDate,
       employeeIds,
+      tenantId: req.tenantId,
     });
 
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
+    const adminEmail = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
     const formatted = records
-      .filter((r) => r.employeeId !== 'ADM001' && r.employee?.email !== adminEmail)
+      .filter((r) => r.employeeId !== 'ADM001' && (!adminEmail || r.employee?.email !== adminEmail))
       .map((r) => {
         const checkInEvent = (r.events || []).find((ev) => ev.eventType === 'CHECK_IN');
 
@@ -106,21 +143,18 @@ export const getMonthlyReport = async (req, res) => {
     const startDate = `${targetYear}-${monthStr}-01`;
     const endDate = `${targetYear}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`;
 
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const empQuery = {
-      employmentStatus: 'ACTIVE',
-      employeeId: { $ne: 'ADM001' },
-      email: { $ne: adminEmail },
-    };
-    if (department) empQuery.department = department;
-    if (employeeId) empQuery._id = employeeId;
+    const { empQuery } = await buildScopedEmpQuery(req, { department, employeeId });
+    if (!empQuery) {
+      return res.json({ success: true, count: 0, data: [] });
+    }
 
     const employees = await Employee.find(empQuery).populate('assignedShift');
     const employeeIds = employees.map((e) => e._id);
 
     const [rosterCtx, summaries] = await Promise.all([
-      loadRosterContext({ startDate, endDate, employeeIds }),
+      loadRosterContext({ startDate, endDate, employeeIds, tenantId: req.tenantId }),
       AttendanceSummary.find({
+        tenantId: req.tenantId,
         attendanceDate: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
       }).populate('shift'),
@@ -225,7 +259,12 @@ export const getMonthlyReport = async (req, res) => {
 export const getLateReport = async (req, res) => {
   try {
     const { startDate, endDate, department } = req.query;
-    const query = { lateMinutes: { $gt: 0 } };
+    const query = { tenantId: req.tenantId, lateMinutes: { $gt: 0 } };
+
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
 
     if (startDate && endDate) {
       query.attendanceDate = { $gte: startDate, $lte: endDate };
@@ -260,7 +299,12 @@ export const getLateReport = async (req, res) => {
 export const getBreakReport = async (req, res) => {
   try {
     const { startDate, endDate, department } = req.query;
-    const query = { eventType: { $in: ['BREAK_START', 'BREAK_END'] } };
+    const query = { tenantId: req.tenantId, eventType: { $in: ['BREAK_START', 'BREAK_END'] } };
+
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
 
     if (startDate && endDate) {
       query.attendanceDate = { $gte: startDate, $lte: endDate };
@@ -308,7 +352,12 @@ export const getBreakReport = async (req, res) => {
 export const getOvertimeReport = async (req, res) => {
   try {
     const { startDate, endDate, department } = req.query;
-    const query = { overtimeMinutes: { $gt: 0 } };
+    const query = { tenantId: req.tenantId, overtimeMinutes: { $gt: 0 } };
+
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
 
     if (startDate && endDate) {
       query.attendanceDate = { $gte: startDate, $lte: endDate };
@@ -345,10 +394,16 @@ export const getMissingPunchReport = async (req, res) => {
   try {
     const { startDate, endDate, department } = req.query;
     const query = {
+      tenantId: req.tenantId,
       firstCheckIn: { $ne: null },
       lastCheckOut: null,
       status: { $ne: 'ON_BREAK' },
     };
+
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
 
     if (startDate && endDate) {
       query.attendanceDate = { $gte: startDate, $lte: endDate };
@@ -383,7 +438,12 @@ export const getMissingPunchReport = async (req, res) => {
 export const getLocationAuditReport = async (req, res) => {
   try {
     const { date, startDate, endDate, department, employeeId, geofenceStatus } = req.query;
-    const query = {};
+    const query = { tenantId: req.tenantId };
+
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
+    }
 
     if (date) {
       query.attendanceDate = date;
@@ -432,12 +492,14 @@ export const getLocationAuditReport = async (req, res) => {
 };
 
 /**
- * Helper to fetch or initialize default salary attendance policy
+ * Helper to fetch or initialize default salary attendance policy for a tenant
  */
-export const getEffectiveSalaryPolicy = async () => {
-  let policy = await SalaryAttendancePolicy.findOne().sort({ updatedAt: -1 });
+export const getEffectiveSalaryPolicy = async (tenantId) => {
+  const filter = tenantId ? { tenantId } : {};
+  let policy = await SalaryAttendancePolicy.findOne(filter).sort({ updatedAt: -1 });
   if (!policy) {
     policy = await SalaryAttendancePolicy.create({
+      ...(tenantId ? { tenantId } : {}),
       policyName: 'Default Company Salary Policy',
       countWeekOffAsPaid: true,
       countCompOffAsPaid: true,
@@ -455,7 +517,7 @@ export const getEffectiveSalaryPolicy = async () => {
  */
 export const getSalaryPolicy = async (req, res) => {
   try {
-    const policy = await getEffectiveSalaryPolicy();
+    const policy = await getEffectiveSalaryPolicy(req.tenantId);
     res.json({ success: true, data: policy });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -477,9 +539,9 @@ export const updateSalaryPolicy = async (req, res) => {
       countWeekOffWorkedAsExtra,
     } = req.body;
 
-    let policy = await SalaryAttendancePolicy.findOne().sort({ updatedAt: -1 });
+    let policy = await SalaryAttendancePolicy.findOne({ tenantId: req.tenantId }).sort({ updatedAt: -1 });
     if (!policy) {
-      policy = new SalaryAttendancePolicy();
+      policy = new SalaryAttendancePolicy({ tenantId: req.tenantId });
     }
 
     if (policyName !== undefined) policy.policyName = policyName;
@@ -515,7 +577,7 @@ export const updateSalaryPolicy = async (req, res) => {
 export const getAttendanceAdjustments = async (req, res) => {
   try {
     const { month, year, employeeId } = req.query;
-    const query = {};
+    const query = { tenantId: req.tenantId };
 
     if (month && year) {
       const monthStr = String(month).padStart(2, '0');
@@ -526,8 +588,14 @@ export const getAttendanceAdjustments = async (req, res) => {
       };
     }
 
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
     if (employeeId) {
+      if (scopedIds !== null && !scopedIds.includes(String(employeeId))) {
+        return res.json({ success: true, count: 0, data: [] });
+      }
       query.employee = employeeId;
+    } else if (scopedIds !== null) {
+      query.employee = { $in: scopedIds };
     }
 
     const adjustments = await AttendanceAdjustment.find(query)
@@ -555,16 +623,22 @@ export const createAttendanceAdjustment = async (req, res) => {
       });
     }
 
-    const employee = await Employee.findById(employeeId);
+    await assertMonthOpen(date, req.tenantId, 'create or update an attendance adjustment');
+
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
     }
 
     const approvedByName = req.user?.fullName || req.user?.name || req.user?.email || 'HR Admin';
 
     const adjustment = await AttendanceAdjustment.findOneAndUpdate(
-      { employee: employee._id, date },
+      { tenantId: req.tenantId, employee: employee._id, date },
       {
+        tenantId: req.tenantId,
         employee: employee._id,
         employeeId: employee.employeeId,
         date,
@@ -596,7 +670,7 @@ export const createAttendanceAdjustment = async (req, res) => {
       data: adjustment,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -606,10 +680,16 @@ export const createAttendanceAdjustment = async (req, res) => {
 export const deleteAttendanceAdjustment = async (req, res) => {
   try {
     const { id } = req.params;
-    const adjustment = await AttendanceAdjustment.findById(id).populate('employee', 'fullName employeeId');
+    const adjustment = await AttendanceAdjustment.findOne({ _id: id, tenantId: req.tenantId })
+      .populate('employee', 'fullName employeeId tenantId primaryLocationId');
     if (!adjustment) {
       return res.status(404).json({ success: false, message: 'Adjustment record not found.' });
     }
+    if (adjustment.employee && !(await isEmployeeInScope(req, adjustment.employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your assigned area.' });
+    }
+
+    await assertMonthOpen(adjustment.date, req.tenantId, 'delete an attendance adjustment');
 
     await AttendanceAdjustment.findByIdAndDelete(id);
 
@@ -624,7 +704,7 @@ export const deleteAttendanceAdjustment = async (req, res) => {
 
     res.json({ success: true, message: 'Adjustment deleted and reverted.' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }
 };
 
@@ -642,21 +722,33 @@ export const getMonthLockStatus = async (req, res) => {
     const endDate = `${targetYear}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`;
     const nowStr = now.toISOString().split('T')[0];
 
-    const lock = await PayrollMonthLock.findOne({ year: targetYear, month: targetMonth })
-      .populate('finalizedBy', 'name email');
+    const lock = await PayrollMonthLock.findOne({
+      tenantId: req.tenantId,
+      year: targetYear,
+      month: targetMonth,
+    }).populate('finalizedBy', 'name email');
 
-    // Run Month-End Exception Checks
+    const scopedIds = await getScopedEmployeeIdsForAreaManager(req);
+    const scopeEmpFilter = scopedIds !== null ? { employee: { $in: scopedIds } } : {};
+
+    // Run Month-End Exception Checks within tenant
     const [missingPunchesCount, pendingAdjCount, activeEmployees] = await Promise.all([
       AttendanceSummary.countDocuments({
+        tenantId: req.tenantId,
+        ...scopeEmpFilter,
         attendanceDate: { $gte: startDate, $lte: endDate, $lt: nowStr },
         firstCheckIn: { $ne: null },
         lastCheckOut: null,
       }),
       AttendanceAdjustment.countDocuments({
+        tenantId: req.tenantId,
+        ...scopeEmpFilter,
         date: { $gte: startDate, $lte: endDate },
         status: 'PENDING',
       }),
       Employee.find({
+        tenantId: req.tenantId,
+        ...(scopedIds !== null ? { _id: { $in: scopedIds } } : {}),
         employmentStatus: 'ACTIVE',
         employeeId: { $ne: 'ADM001' },
       }).select('employeeId fullName department assignedShift'),
@@ -702,8 +794,9 @@ export const finalizeMonth = async (req, res) => {
     const finalizedByName = req.user?.fullName || req.user?.name || req.user?.email || 'HR Admin';
 
     const lock = await PayrollMonthLock.findOneAndUpdate(
-      { year: targetYear, month: targetMonth },
+      { tenantId: req.tenantId, year: targetYear, month: targetMonth },
       {
+        tenantId: req.tenantId,
         year: targetYear,
         month: targetMonth,
         status: newStatus,
@@ -767,16 +860,19 @@ export const getMonthlyAttendanceRegister = async (req, res) => {
       });
     }
 
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const empQuery = {
-      employmentStatus: 'ACTIVE',
-      employeeId: { $ne: 'ADM001' },
-      email: { $ne: adminEmail },
-    };
-    if (department) empQuery.department = department;
-    if (designation) empQuery.designation = designation;
-    if (employeeId) empQuery._id = employeeId;
-    if (shift) empQuery.assignedShift = shift;
+    const { empQuery } = await buildScopedEmpQuery(req, { department, designation, employeeId, shift });
+    if (!empQuery) {
+      return res.json({
+        success: true,
+        year: targetYear,
+        month: targetMonth,
+        daysInMonth,
+        dates,
+        count: 0,
+        data: [],
+        monthLock: { status: 'OPEN' },
+      });
+    }
 
     const employees = await Employee.find(empQuery)
       .populate('assignedShift')
@@ -784,19 +880,21 @@ export const getMonthlyAttendanceRegister = async (req, res) => {
     const employeeIds = employees.map((e) => e._id);
 
     const [rosterCtx, summaries, adjustments, monthLock] = await Promise.all([
-      loadRosterContext({ startDate, endDate, employeeIds }),
+      loadRosterContext({ startDate, endDate, employeeIds, tenantId: req.tenantId }),
       AttendanceSummary.find({
+        tenantId: req.tenantId,
         attendanceDate: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
       })
         .populate('shift')
         .populate({ path: 'events', options: { sort: { timestamp: 1 } } }),
       AttendanceAdjustment.find({
+        tenantId: req.tenantId,
         date: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
         status: 'APPROVED',
       }).populate('approvedBy', 'name email'),
-      PayrollMonthLock.findOne({ year: targetYear, month: targetMonth }),
+      PayrollMonthLock.findOne({ tenantId: req.tenantId, year: targetYear, month: targetMonth }),
     ]);
 
     const summariesMap = {};
@@ -1061,30 +1159,39 @@ export const getMonthlySalarySummary = async (req, res) => {
     const endDate = `${targetYear}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`;
     const nowStr = now.toISOString().split('T')[0];
 
-    const adminEmail = (process.env.SUPERADMIN_EMAIL || 'admin@hrms.local').toLowerCase();
-    const empQuery = {
-      employmentStatus: 'ACTIVE',
-      employeeId: { $ne: 'ADM001' },
-      email: { $ne: adminEmail },
-    };
-    if (department) empQuery.department = department;
-    if (employeeId) empQuery._id = employeeId;
+    const { empQuery } = await buildScopedEmpQuery(req, { department, employeeId });
+    if (!empQuery) {
+      return res.json({
+        success: true,
+        year: targetYear,
+        month: targetMonth,
+        daysInMonth,
+        count: 0,
+        policy: await getEffectiveSalaryPolicy(req.tenantId),
+        monthLock: { status: 'OPEN' },
+        reconciliation: { totalEmployees: 0 },
+        data: [],
+        adjustmentsList: [],
+      });
+    }
 
     const [employees, policy, monthLock] = await Promise.all([
       Employee.find(empQuery).populate('assignedShift').sort({ fullName: 1 }),
-      getEffectiveSalaryPolicy(),
-      PayrollMonthLock.findOne({ year: targetYear, month: targetMonth }).populate('finalizedBy', 'name email'),
+      getEffectiveSalaryPolicy(req.tenantId),
+      PayrollMonthLock.findOne({ tenantId: req.tenantId, year: targetYear, month: targetMonth }).populate('finalizedBy', 'name email'),
     ]);
 
     const employeeIds = employees.map((e) => e._id);
 
     const [rosterCtx, summaries, adjustments] = await Promise.all([
-      loadRosterContext({ startDate, endDate, employeeIds }),
+      loadRosterContext({ startDate, endDate, employeeIds, tenantId: req.tenantId }),
       AttendanceSummary.find({
+        tenantId: req.tenantId,
         attendanceDate: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
       }).populate('shift'),
       AttendanceAdjustment.find({
+        tenantId: req.tenantId,
         date: { $gte: startDate, $lte: endDate },
         employee: { $in: employeeIds },
         status: 'APPROVED',
@@ -1150,11 +1257,11 @@ export const getMonthlySalarySummary = async (req, res) => {
         if (hasPunches) {
           if (isWeekOffWorked) {
             statusCode = 'WOW';
-            weekOffWorkedCount++;
+            weekOffWorkedDays++;
             presentDays++;
           } else if (isHolidayWorked) {
             statusCode = 'HW';
-            holidayWorkedCount++;
+            holidayWorkedDays++;
             presentDays++;
           } else {
             statusCode = 'P';

@@ -24,8 +24,12 @@ import {
   Compass,
   Calendar,
   ExternalLink,
+  QrCode,
+  RotateCw,
+  Printer,
 } from 'lucide-react';
 import { formatDate } from '../../utils/formatters';
+import { useAuth } from '../../context/AuthContext';
 
 const LOCATION_TYPES = [
   { value: 'OFFICE', label: 'Office Premises', icon: Building, color: 'brand' },
@@ -36,6 +40,7 @@ const LOCATION_TYPES = [
 ];
 
 export const Locations = () => {
+  const { features, isOwnerOrHR } = useAuth();
   const [locations, setLocations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -55,6 +60,14 @@ export const Locations = () => {
   const [selectedLocationForEmployees, setSelectedLocationForEmployees] = useState(null);
   const [assignedEmployeesList, setAssignedEmployeesList] = useState([]);
   const [isLoadingAssigned, setIsLoadingAssigned] = useState(false);
+
+  // Location QR Modal state
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrTargetLocation, setQrTargetLocation] = useState(null);
+  const [qrData, setQrData] = useState(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrRotating, setQrRotating] = useState(false);
+  const [qrError, setQrError] = useState(null);
 
   // Form State
   const initialForm = {
@@ -247,6 +260,65 @@ export const Locations = () => {
       console.error('Failed to fetch assigned employees:', err);
     } finally {
       setIsLoadingAssigned(false);
+    }
+  };
+
+  // Location QR Poster & Settings Handlers
+  const handleOpenQrModal = async (loc) => {
+    setQrTargetLocation(loc);
+    setQrModalOpen(true);
+    setQrLoading(true);
+    setQrError(null);
+    try {
+      const res = await api.get(`/locations/${loc._id}/qr`);
+      if (res.data.success) {
+        setQrData(res.data.data);
+      }
+    } catch (err) {
+      setQrError(err.response?.data?.message || 'Failed to load Location QR.');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleRotateQr = async () => {
+    if (!qrTargetLocation) return;
+    if (
+      !window.confirm(
+        'Rotating this Location QR will immediately invalidate all previously printed QR codes for this site. Continue?'
+      )
+    ) {
+      return;
+    }
+    setQrRotating(true);
+    setQrError(null);
+    try {
+      await api.post(`/locations/${qrTargetLocation._id}/qr/rotate`);
+      const res = await api.get(`/locations/${qrTargetLocation._id}/qr`);
+      if (res.data.success) {
+        setQrData(res.data.data);
+      }
+      fetchLocations();
+    } catch (err) {
+      setQrError(err.response?.data?.message || 'Failed to rotate Location QR.');
+    } finally {
+      setQrRotating(false);
+    }
+  };
+
+  const handleUpdateQrSettings = async (patch) => {
+    if (!qrTargetLocation) return;
+    setQrError(null);
+    try {
+      const res = await api.patch(`/locations/${qrTargetLocation._id}/qr-settings`, patch);
+      if (res.data.success) {
+        setQrData((prev) =>
+          prev ? { ...prev, qrConfig: res.data.data?.qrConfig || { ...prev.qrConfig, ...patch } } : prev
+        );
+        fetchLocations();
+      }
+    } catch (err) {
+      setQrError(err.response?.data?.message || 'Failed to update Location QR settings.');
     }
   };
 
@@ -460,6 +532,16 @@ export const Locations = () => {
                       {/* Actions */}
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {features?.locationQrPunch !== false && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQrModal(loc)}
+                              className="p-1.5 text-slate-500 hover:text-brand-600 hover:bg-brand-50 rounded-lg transition-colors"
+                              title="Location QR Poster"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleEditOpen(loc)}
@@ -1030,6 +1112,144 @@ export const Locations = () => {
               Yes, Delete Location
             </Button>
           </div>
+        </div>
+      </Modal>
+
+      {/* Location QR Code Poster & Settings Modal */}
+      <Modal
+        isOpen={qrModalOpen}
+        onClose={() => {
+          setQrModalOpen(false);
+          setQrData(null);
+          setQrError(null);
+        }}
+        title="Location QR Attendance Poster"
+        subtitle={qrTargetLocation?.locationName}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          {qrError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+              {qrError}
+            </div>
+          )}
+
+          {qrLoading ? (
+            <div className="py-10 text-center text-xs text-slate-500">Generating Location QR poster...</div>
+          ) : qrData ? (
+            <>
+              <div
+                id="location-qr-poster"
+                className="p-5 rounded-2xl border-2 border-dashed border-slate-300 bg-white text-center space-y-2"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-widest text-brand-600">
+                  {qrData.companyName} {qrData.companyCode ? `· ${qrData.companyCode}` : ''}
+                </div>
+                <h4 className="text-base font-extrabold text-slate-900">
+                  {qrData.location?.locationName}
+                </h4>
+                {qrData.location?.address && (
+                  <p className="text-[11px] text-slate-500 max-w-xs mx-auto">{qrData.location.address}</p>
+                )}
+                {qrData.qrDataUrl && (
+                  <img
+                    src={qrData.qrDataUrl}
+                    alt={`QR for ${qrData.location?.locationName}`}
+                    className="w-52 h-52 mx-auto rounded-xl border border-slate-200 p-2 bg-white"
+                  />
+                )}
+                <div className="text-[11px] text-slate-600 font-medium pt-1">
+                  Scan using GridNest HRMS Employee Portal to mark attendance
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      qrData.qrConfig?.enabled !== false
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    }`}
+                  >
+                    {qrData.qrConfig?.enabled !== false ? 'QR Active' : 'QR Disabled'}
+                  </span>
+                  {qrData.qrConfig?.requireSelfie && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                      Selfie Required
+                    </span>
+                  )}
+                  {qrData.qrConfig?.requireGpsWithinRadius && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                      GPS Radius Enforced
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {isOwnerOrHR && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                  <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-brand-600" />
+                    Location QR Security Settings
+                  </div>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="text-slate-700">Enable QR Attendance for this Location</span>
+                    <input
+                      type="checkbox"
+                      checked={qrData.qrConfig?.enabled !== false}
+                      onChange={(e) => handleUpdateQrSettings({ enabled: e.target.checked })}
+                      className="rounded border-slate-300 text-brand-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="text-slate-700">Require Selfie Photo on QR Scan</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(qrData.qrConfig?.requireSelfie)}
+                      onChange={(e) => handleUpdateQrSettings({ requireSelfie: e.target.checked })}
+                      className="rounded border-slate-300 text-brand-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="text-slate-700">Require GPS Within Geofence Radius</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(qrData.qrConfig?.requireGpsWithinRadius)}
+                      onChange={(e) => handleUpdateQrSettings({ requireGpsWithinRadius: e.target.checked })}
+                      className="rounded border-slate-300 text-brand-600"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={Printer}
+                  onClick={() => window.print()}
+                >
+                  Print QR Poster
+                </Button>
+                <div className="flex items-center gap-2">
+                  {isOwnerOrHR && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      icon={RotateCw}
+                      isLoading={qrRotating}
+                      onClick={handleRotateQr}
+                    >
+                      Rotate QR Code
+                    </Button>
+                  )}
+                  <Button type="button" variant="primary" size="sm" onClick={() => setQrModalOpen(false)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
       </Modal>
     </div>

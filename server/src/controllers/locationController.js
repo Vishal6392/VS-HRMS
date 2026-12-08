@@ -1,8 +1,20 @@
+import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
+import QRCode from 'qrcode';
 import Location from '../models/Location.js';
 import EmployeeLocationAssignment from '../models/EmployeeLocationAssignment.js';
 import Employee from '../models/Employee.js';
 import AttendanceEvent from '../models/AttendanceEvent.js';
+import { getJwtSecret } from '../config/securityConfig.js';
 import { logAudit } from '../services/auditService.js';
+import { escapeRegex } from '../utils/regex.js';
+import { assertTenantQuota } from '../utils/tenantQuota.js';
+import {
+  getManagedLocationIds,
+  isAreaManagerRequest,
+  isEmployeeInScope,
+  isLocationInScope,
+} from '../middleware/tenantScope.js';
 
 // ==========================================
 // 1. LOCATION MASTER CONTROLLERS
@@ -11,13 +23,21 @@ import { logAudit } from '../services/auditService.js';
 export const getLocations = async (req, res) => {
   try {
     const { search, type, status } = req.query;
-    const filter = {};
+    const filter = { tenantId: req.tenantId };
+
+    if (isAreaManagerRequest(req)) {
+      filter._id = { $in: getManagedLocationIds(req) };
+    }
 
     if (type) filter.locationType = type;
     if (status) filter.status = status;
     if (search) {
-      const searchRegex = new RegExp(search.trim(), 'i');
-      filter.$or = [{ locationName: searchRegex }, { address: searchRegex }];
+      const searchRegex = new RegExp(escapeRegex(search.trim()), 'i');
+      filter.$or = [
+        { locationName: searchRegex },
+        { locationCode: searchRegex },
+        { address: searchRegex },
+      ];
     }
 
     const locations = await Location.find(filter)
@@ -25,9 +45,9 @@ export const getLocations = async (req, res) => {
       .populate('updatedBy', 'name email')
       .sort({ createdAt: -1 });
 
-    // Aggregate active assigned employee counts for each location
+    // Aggregate active assigned employee counts for each location inside tenant
     const counts = await EmployeeLocationAssignment.aggregate([
-      { $match: { status: 'ACTIVE' } },
+      { $match: { tenantId: req.tenantId, status: 'ACTIVE' } },
       { $group: { _id: '$locationId', count: { $sum: 1 } } },
     ]);
 
@@ -53,7 +73,7 @@ export const getLocations = async (req, res) => {
 
 export const getLocationById = async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id)
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId })
       .populate('createdBy', 'name email')
       .populate('updatedBy', 'name email');
 
@@ -61,7 +81,12 @@ export const getLocationById = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Location not found.' });
     }
 
+    if (!isLocationInScope(req, location)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your assigned area.' });
+    }
+
     const assignedCount = await EmployeeLocationAssignment.countDocuments({
+      tenantId: req.tenantId,
       locationId: location._id,
       status: 'ACTIVE',
     });
@@ -82,6 +107,7 @@ export const createLocation = async (req, res) => {
   try {
     const {
       locationName,
+      locationCode = '',
       locationType = 'OFFICE',
       address,
       latitude,
@@ -99,6 +125,8 @@ export const createLocation = async (req, res) => {
       });
     }
 
+    await assertTenantQuota(req.tenant, 'locations');
+
     const parsedLat = Number(latitude);
     const parsedLng = Number(longitude);
 
@@ -110,7 +138,9 @@ export const createLocation = async (req, res) => {
     }
 
     const newLocation = await Location.create({
+      tenantId: req.tenantId,
       locationName: locationName.trim(),
+      locationCode: String(locationCode || '').toUpperCase().trim(),
       locationType,
       address: address.trim(),
       latitude: parsedLat,
@@ -139,13 +169,17 @@ export const createLocation = async (req, res) => {
       data: newLocation,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 
 export const updateLocation = async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id);
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!location) {
       return res.status(404).json({ success: false, message: 'Location not found.' });
     }
@@ -154,6 +188,7 @@ export const updateLocation = async (req, res) => {
 
     const updatableFields = [
       'locationName',
+      'locationCode',
       'locationType',
       'address',
       'latitude',
@@ -168,6 +203,8 @@ export const updateLocation = async (req, res) => {
       if (req.body[field] !== undefined) {
         if (field === 'latitude' || field === 'longitude' || field === 'allowedRadiusMeters' || field === 'minimumGpsAccuracyMeters') {
           location[field] = Number(req.body[field]);
+        } else if (field === 'locationCode') {
+          location[field] = String(req.body[field] || '').toUpperCase().trim();
         } else if (typeof req.body[field] === 'string') {
           location[field] = req.body[field].trim();
         } else {
@@ -202,7 +239,7 @@ export const updateLocation = async (req, res) => {
 
 export const toggleLocationStatus = async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id);
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!location) {
       return res.status(404).json({ success: false, message: 'Location not found.' });
     }
@@ -233,13 +270,13 @@ export const toggleLocationStatus = async (req, res) => {
 
 export const deleteLocation = async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id);
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
     if (!location) {
       return res.status(404).json({ success: false, message: 'Location not found.' });
     }
 
-    // Safety Check 1: Check active assignments
     const activeAssignments = await EmployeeLocationAssignment.countDocuments({
+      tenantId: req.tenantId,
       locationId: location._id,
       status: 'ACTIVE',
     });
@@ -251,8 +288,8 @@ export const deleteLocation = async (req, res) => {
       });
     }
 
-    // Safety Check 2: Check historical attendance references
     const linkedAttendance = await AttendanceEvent.countDocuments({
+      tenantId: req.tenantId,
       matchedLocation: location._id,
     });
 
@@ -263,10 +300,7 @@ export const deleteLocation = async (req, res) => {
       });
     }
 
-    // Delete any inactive assignments
-    await EmployeeLocationAssignment.deleteMany({ locationId: location._id });
-
-    // Delete the location
+    await EmployeeLocationAssignment.deleteMany({ tenantId: req.tenantId, locationId: location._id });
     await Location.findByIdAndDelete(location._id);
 
     await logAudit({
@@ -289,8 +323,17 @@ export const deleteLocation = async (req, res) => {
 
 export const getLocationAssignedEmployees = async (req, res) => {
   try {
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId }).select('_id tenantId');
+    if (!location) {
+      return res.status(404).json({ success: false, message: 'Location not found.' });
+    }
+    if (!isLocationInScope(req, location)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your assigned area.' });
+    }
+
     const assignments = await EmployeeLocationAssignment.find({
-      locationId: req.params.id,
+      tenantId: req.tenantId,
+      locationId: location._id,
     })
       .populate('employeeId', 'employeeId fullName email department designation employmentStatus profilePhoto')
       .populate('assignedBy', 'name email')
@@ -312,12 +355,16 @@ export const getLocationAssignedEmployees = async (req, res) => {
 
 export const getEmployeeLocations = async (req, res) => {
   try {
-    const employee = await Employee.findById(req.params.employeeId);
+    const employee = await Employee.findOne({ _id: req.params.employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee is outside your area scope.' });
+    }
 
     const assignments = await EmployeeLocationAssignment.find({
+      tenantId: req.tenantId,
       employeeId: employee._id,
     })
       .populate('locationId')
@@ -345,18 +392,22 @@ export const assignLocationToEmployee = async (req, res) => {
     const { locationId, validFrom, validTill, status = 'ACTIVE' } = req.body;
     const employeeId = req.params.employeeId;
 
-    const employee = await Employee.findById(employeeId);
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
     }
 
-    const location = await Location.findById(locationId);
+    const location = await Location.findOne({ _id: locationId, tenantId: req.tenantId });
     if (!location) {
-      return res.status(404).json({ success: false, message: 'Location not found.' });
+      return res.status(404).json({ success: false, message: 'Location not found in this company.' });
     }
 
-    // Check if assignment already exists
+    if (!(await isEmployeeInScope(req, employee)) || !isLocationInScope(req, location)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee or location is outside your area scope.' });
+    }
+
     let assignment = await EmployeeLocationAssignment.findOne({
+      tenantId: req.tenantId,
       employeeId: employee._id,
       locationId: location._id,
     });
@@ -369,6 +420,7 @@ export const assignLocationToEmployee = async (req, res) => {
       await assignment.save();
     } else {
       assignment = await EmployeeLocationAssignment.create({
+        tenantId: req.tenantId,
         employeeId: employee._id,
         locationId: location._id,
         validFrom: validFrom ? new Date(validFrom) : null,
@@ -404,12 +456,18 @@ export const assignLocationToEmployee = async (req, res) => {
 
 export const updateEmployeeLocationAssignment = async (req, res) => {
   try {
-    const assignment = await EmployeeLocationAssignment.findById(req.params.assignmentId)
+    const assignment = await EmployeeLocationAssignment.findOne({
+      _id: req.params.assignmentId,
+      tenantId: req.tenantId,
+    })
       .populate('employeeId', 'fullName employeeId')
-      .populate('locationId', 'locationName');
+      .populate('locationId', 'locationName tenantId');
 
     if (!assignment) {
       return res.status(404).json({ success: false, message: 'Location assignment record not found.' });
+    }
+    if (!isLocationInScope(req, assignment.locationId)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your area scope.' });
     }
 
     const beforeValue = assignment.toObject();
@@ -450,12 +508,18 @@ export const updateEmployeeLocationAssignment = async (req, res) => {
 
 export const removeEmployeeLocationAssignment = async (req, res) => {
   try {
-    const assignment = await EmployeeLocationAssignment.findById(req.params.assignmentId)
+    const assignment = await EmployeeLocationAssignment.findOne({
+      _id: req.params.assignmentId,
+      tenantId: req.tenantId,
+    })
       .populate('employeeId', 'fullName employeeId')
-      .populate('locationId', 'locationName');
+      .populate('locationId', 'locationName tenantId');
 
     if (!assignment) {
       return res.status(404).json({ success: false, message: 'Assignment not found.' });
+    }
+    if (!isLocationInScope(req, assignment.locationId)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your area scope.' });
     }
 
     const empName = assignment.employeeId?.fullName || 'Employee';
@@ -483,12 +547,18 @@ export const removeEmployeeLocationAssignment = async (req, res) => {
 
 export const toggleAssignmentStatus = async (req, res) => {
   try {
-    const assignment = await EmployeeLocationAssignment.findById(req.params.assignmentId)
+    const assignment = await EmployeeLocationAssignment.findOne({
+      _id: req.params.assignmentId,
+      tenantId: req.tenantId,
+    })
       .populate('employeeId', 'fullName employeeId')
-      .populate('locationId', 'locationName');
+      .populate('locationId', 'locationName tenantId');
 
     if (!assignment) {
       return res.status(404).json({ success: false, message: 'Assignment not found.' });
+    }
+    if (!isLocationInScope(req, assignment.locationId)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your area scope.' });
     }
 
     const newStatus = assignment.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
@@ -527,9 +597,12 @@ export const updateEmployeeLocationPolicy = async (req, res) => {
       });
     }
 
-    const employee = await Employee.findById(req.params.employeeId);
+    const employee = await Employee.findOne({ _id: req.params.employeeId, tenantId: req.tenantId });
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee is outside your area scope.' });
     }
 
     const beforePolicy = employee.attendanceLocationPolicy || 'ASSIGNED_LOCATIONS';
@@ -561,3 +634,158 @@ export const updateEmployeeLocationPolicy = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// ==========================================
+// 3. LOCATION QR CODE CONTROLLERS
+// ==========================================
+
+const renderLocationQrResponse = async (location, tenant) => {
+  if (!location.qrConfig) {
+    location.qrConfig = {
+      enabled: true,
+      qrNonce: '',
+      requireSelfie: false,
+      requireGpsWithinRadius: false,
+      rotatedAt: null,
+    };
+  }
+  if (!location.qrConfig.qrNonce) {
+    location.qrConfig.qrNonce = crypto.randomBytes(16).toString('hex');
+    location.qrConfig.rotatedAt = new Date();
+    await location.save();
+  }
+
+  const qrToken = jwt.sign(
+    {
+      typ: 'GRIDNEST_LOC_QR',
+      tid: String(location.tenantId),
+      lid: String(location._id),
+      n: location.qrConfig.qrNonce,
+    },
+    getJwtSecret()
+  );
+
+  const [qrDataUrl, qrSvg] = await Promise.all([
+    QRCode.toDataURL(qrToken, { width: 320, margin: 2 }),
+    QRCode.toString(qrToken, { type: 'svg', margin: 2 }),
+  ]);
+
+  return {
+    location: {
+      _id: location._id,
+      locationName: location.locationName,
+      locationCode: location.locationCode,
+      locationType: location.locationType,
+      address: location.address,
+      status: location.status,
+    },
+    companyName: tenant?.name || 'GridNest HRMS',
+    companyCode: tenant?.companyCode || '',
+    qrConfig: location.qrConfig,
+    qrToken,
+    qrDataUrl,
+    qrSvg,
+  };
+};
+
+export const getLocationQrCode = async (req, res) => {
+  try {
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    if (!location) {
+      return res.status(404).json({ success: false, message: 'Location not found.' });
+    }
+    if (!isLocationInScope(req, location)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your area scope.' });
+    }
+
+    const data = await renderLocationQrResponse(location, req.tenant);
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const rotateLocationQrCode = async (req, res) => {
+  try {
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    if (!location) {
+      return res.status(404).json({ success: false, message: 'Location not found.' });
+    }
+    if (!isLocationInScope(req, location)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Location is outside your area scope.' });
+    }
+
+    location.qrConfig = {
+      enabled: location.qrConfig?.enabled !== false,
+      qrNonce: crypto.randomBytes(16).toString('hex'),
+      requireSelfie: Boolean(location.qrConfig?.requireSelfie),
+      requireGpsWithinRadius: Boolean(location.qrConfig?.requireGpsWithinRadius),
+      rotatedAt: new Date(),
+    };
+    location.updatedBy = req.user?._id;
+    await location.save();
+
+    await logAudit({
+      req,
+      action: 'LOCATION_QR_ROTATED',
+      targetModel: 'Location',
+      targetId: location._id,
+      targetIdentifier: location.locationName,
+      details: `Rotated Location QR code for '${location.locationName}' (previous posters invalidated)`,
+    });
+
+    const data = await renderLocationQrResponse(location, req.tenant);
+    res.json({
+      success: true,
+      message: `Location QR code rotated for '${location.locationName}'. Previous QR codes are now invalid.`,
+      data,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateLocationQrSettings = async (req, res) => {
+  try {
+    const location = await Location.findOne({ _id: req.params.id, tenantId: req.tenantId });
+    if (!location) {
+      return res.status(404).json({ success: false, message: 'Location not found.' });
+    }
+
+    const { enabled, requireSelfie, requireGpsWithinRadius } = req.body;
+    location.qrConfig = {
+      enabled: enabled !== undefined ? Boolean(enabled) : location.qrConfig?.enabled !== false,
+      qrNonce: location.qrConfig?.qrNonce || crypto.randomBytes(16).toString('hex'),
+      requireSelfie:
+        requireSelfie !== undefined
+          ? Boolean(requireSelfie)
+          : Boolean(location.qrConfig?.requireSelfie),
+      requireGpsWithinRadius:
+        requireGpsWithinRadius !== undefined
+          ? Boolean(requireGpsWithinRadius)
+          : Boolean(location.qrConfig?.requireGpsWithinRadius),
+      rotatedAt: location.qrConfig?.rotatedAt || new Date(),
+    };
+    location.updatedBy = req.user?._id;
+    await location.save();
+
+    await logAudit({
+      req,
+      action: 'LOCATION_QR_SETTINGS_UPDATED',
+      targetModel: 'Location',
+      targetId: location._id,
+      targetIdentifier: location.locationName,
+      details: `Updated Location QR settings for '${location.locationName}'`,
+      afterValue: location.qrConfig,
+    });
+
+    res.json({
+      success: true,
+      message: 'Location QR settings updated successfully.',
+      data: location.qrConfig,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+

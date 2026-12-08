@@ -4,13 +4,13 @@
  */
 
 const STORAGE_KEYS = {
-  USERS: 'vs_hrms_mock_users',
-  EMPLOYEES: 'vs_hrms_mock_employees',
-  SHIFTS: 'vs_hrms_mock_shifts',
-  EVENTS: 'vs_hrms_mock_events',
-  SUMMARIES: 'vs_hrms_mock_summaries',
-  AUDIT: 'vs_hrms_mock_audit',
-  INITIALIZED: 'vs_hrms_mock_initialized_v2',
+  USERS: 'gridnest_mock_users',
+  EMPLOYEES: 'gridnest_mock_employees',
+  SHIFTS: 'gridnest_mock_shifts',
+  EVENTS: 'gridnest_mock_events',
+  SUMMARIES: 'gridnest_mock_summaries',
+  AUDIT: 'gridnest_mock_audit',
+  INITIALIZED: 'gridnest_mock_initialized_v2',
 };
 
 // Initial Seed Data
@@ -97,10 +97,10 @@ function initMockStorage() {
 
     // Also update saved user session if present
     try {
-      const curUser = JSON.parse(localStorage.getItem('hrms_user') || 'null');
+      const curUser = JSON.parse(localStorage.getItem('gridnest_mock_session_user') || 'null');
       if (curUser && (curUser.email === 'admin@hrms.local' || curUser.role === 'admin')) {
         curUser.employee = null;
-        localStorage.setItem('hrms_user', JSON.stringify(curUser));
+        localStorage.setItem('gridnest_mock_session_user', JSON.stringify(curUser));
       }
     } catch {}
   }
@@ -170,7 +170,7 @@ export const mockHandleRequest = async (config) => {
 
   const getSavedUser = () => {
     try {
-      return JSON.parse(localStorage.getItem('hrms_user'));
+      return JSON.parse(localStorage.getItem('gridnest_mock_session_user'));
     } catch {
       return null;
     }
@@ -445,7 +445,7 @@ export const mockHandleRequest = async (config) => {
         const curUser = getSavedUser();
         if (curUser?._id === users[userIdx]._id || curUser?.email === oldEmail) {
           localStorage.setItem(
-            'hrms_user',
+            'gridnest_mock_session_user',
             JSON.stringify({ ...curUser, email: users[userIdx].email, employee: employees[idx] })
           );
         }

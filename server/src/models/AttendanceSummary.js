@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const attendanceSummarySchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     employee: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Employee',
@@ -93,6 +99,7 @@ const attendanceSummarySchema = new mongoose.Schema(
   }
 );
 
-attendanceSummarySchema.index({ employee: 1, attendanceDate: 1 }, { unique: true });
+attendanceSummarySchema.index({ tenantId: 1, employee: 1, attendanceDate: 1 }, { unique: true });
+attendanceSummarySchema.index({ tenantId: 1, attendanceDate: 1, status: 1 });
 
 export default mongoose.model('AttendanceSummary', attendanceSummarySchema);

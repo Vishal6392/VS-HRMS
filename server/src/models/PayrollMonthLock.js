@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const PayrollMonthLockSchema = new mongoose.Schema(
   {
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Tenant',
+      required: true,
+      index: true,
+    },
     year: {
       type: Number,
       required: true,
@@ -48,7 +54,7 @@ const PayrollMonthLockSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-PayrollMonthLockSchema.index({ year: 1, month: 1 }, { unique: true });
+PayrollMonthLockSchema.index({ tenantId: 1, year: 1, month: 1 }, { unique: true });
 
 const PayrollMonthLock = mongoose.model('PayrollMonthLock', PayrollMonthLockSchema);
 export default PayrollMonthLock;
