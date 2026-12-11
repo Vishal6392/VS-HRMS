@@ -262,6 +262,7 @@ export const sendTemplatedEmail = async ({
       messageId: transportResult.messageId,
     };
   } catch (error) {
+    console.error(`📧 Email delivery failed [${providerMode} -> ${cleanTo}]:`, error.message);
     await EmailLog.create({
       tenantId,
       to: cleanTo,
