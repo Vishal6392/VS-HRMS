@@ -16,9 +16,14 @@ const sendViaResend = async ({ to, subject, text, html, fromEmail, fromName }) =
     return { provider: 'console', messageId: `resend-mock-${Date.now()}` };
   }
 
-  // Resend rejects unverified .local domains; use Resend's default sender if EMAIL_FROM is still .local
-  const effectiveFromEmail = fromEmail.endsWith('.local') ? 'onboarding@resend.dev' : fromEmail;
-  const fromHeader = fromName ? `${fromName} <${effectiveFromEmail}>` : effectiveFromEmail;
+  // Resend rejects unverified .local/.test domains or malformed addresses; fallback to onboarding@resend.dev
+  const isValidEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(fromEmail);
+  const effectiveFromEmail =
+    !isValidEmail || fromEmail.endsWith('.local') || fromEmail.endsWith('.test')
+      ? 'onboarding@resend.dev'
+      : fromEmail;
+  const safeName = String(fromName || '').replace(/["<>]/g, '').trim();
+  const fromHeader = safeName ? `${safeName} <${effectiveFromEmail}>` : effectiveFromEmail;
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -181,11 +186,16 @@ export const sendTemplatedEmail = async ({
     return { sent: false, suppressed: true, reason: suppressed.reason };
   }
 
-  const rawFrom = process.env.EMAIL_FROM || 'GridNest HRMS <no-reply@gridnest.local>';
+  const rawFrom = String(process.env.EMAIL_FROM || 'GridNest HRMS <no-reply@gridnest.local>')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
   const fromMatch = rawFrom.match(/^(.*?)<([^>]+)>$/);
-  const fromName = (branding?.appName || (fromMatch ? fromMatch[1] : companyName)).trim();
-  const fromEmail = (fromMatch ? fromMatch[2] : rawFrom).trim();
-  const from = `${fromName} <${fromEmail}>`;
+  const fromName = (branding?.appName || (fromMatch ? fromMatch[1] : companyName) || 'GridNest HRMS')
+    .replace(/["<>]/g, '')
+    .trim();
+  const fromEmail = (fromMatch ? fromMatch[2] : rawFrom).replace(/["<>]/g, '').trim();
+  const from = fromName ? `${fromName} <${fromEmail}>` : fromEmail;
 
   try {
     let transportResult;
