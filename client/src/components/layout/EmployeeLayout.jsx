@@ -99,9 +99,9 @@ export const EmployeeLayout = () => {
             </button>
           </div>
         </div>
-        {/* Desktop Navigation Pills */}
-        <div className="hidden sm:block border-t border-slate-100 bg-slate-50/60">
-          <nav className="max-w-5xl mx-auto px-4 sm:px-6 flex items-center gap-1 py-1.5 overflow-x-auto">
+        {/* Navigation Pills (Mobile + Desktop) */}
+        <div className="border-t border-slate-100 bg-slate-50/60">
+          <nav className="max-w-5xl mx-auto px-3 sm:px-6 flex items-center gap-1 py-1.5 overflow-x-auto no-scrollbar">
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -138,7 +138,7 @@ export const EmployeeLayout = () => {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 z-40 sm:hidden shadow-lg safe-bottom">
-        <div className={`grid h-16 ${navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
+        <div className="flex items-center h-16 overflow-x-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -146,15 +146,15 @@ export const EmployeeLayout = () => {
                 key={item.to}
                 to={item.to}
                 className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                  `flex-1 min-w-[64px] flex flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium transition-colors whitespace-nowrap ${
                     isActive
                       ? 'text-brand-600 font-semibold'
                       : 'text-slate-400 hover:text-slate-600'
                   }`
                 }
               >
-                <Icon className="w-5 h-5" />
-                <span>{item.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="truncate max-w-[68px]">{item.label}</span>
               </NavLink>
             );
           })}
