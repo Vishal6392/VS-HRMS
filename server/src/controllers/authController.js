@@ -458,11 +458,10 @@ export const requestForgotPasswordOtp = async (req, res) => {
     const user = lookup.user;
     const tenant = lookup.tenant;
 
-    // Do not leak existence or role; admins managed externally simply do not receive public OTPs
+    // Do not leak existence or role; Platform SuperAdmin is managed via env vars
     if (
       !user ||
       !user.isActive ||
-      user.role === 'admin' ||
       isUserSuperAdmin(user) ||
       (tenant && tenant.status === 'SUSPENDED')
     ) {
@@ -546,7 +545,7 @@ export const verifyForgotPassword = async (req, res) => {
     }
 
     const user = lookup.user;
-    if (!user || !user.isActive || user.role === 'admin' || isUserSuperAdmin(user)) {
+    if (!user || !user.isActive || isUserSuperAdmin(user)) {
       return res.status(400).json({ success: false, message: 'Invalid or expired verification code.' });
     }
 

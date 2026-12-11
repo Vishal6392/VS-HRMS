@@ -3,7 +3,45 @@ import EmailLog from '../models/EmailLog.js';
 import EmailSuppression from '../models/EmailSuppression.js';
 import { renderEmailTemplate } from './emailTemplates.js';
 
-const getEmailProvider = () => (process.env.EMAIL_PROVIDER || 'smtp').toLowerCase().trim();
+const getEmailProvider = () => {
+  const explicit = (process.env.EMAIL_PROVIDER || '').toLowerCase().trim();
+  if (explicit) return explicit;
+  if ((process.env.RESEND_API_KEY || '').trim()) return 'resend';
+  return 'smtp';
+};
+
+const sendViaResend = async ({ to, subject, text, html, fromEmail, fromName }) => {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!apiKey) {
+    return { provider: 'console', messageId: `resend-mock-${Date.now()}` };
+  }
+
+  // Resend rejects unverified .local domains; use Resend's default sender if EMAIL_FROM is still .local
+  const effectiveFromEmail = fromEmail.endsWith('.local') ? 'onboarding@resend.dev' : fromEmail;
+  const fromHeader = fromName ? `${fromName} <${effectiveFromEmail}>` : effectiveFromEmail;
+
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: fromHeader,
+      to: [to],
+      subject,
+      text,
+      html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Resend API error (${res.status}): ${errText}`);
+  }
+  const data = await res.json();
+  return { provider: 'resend', messageId: data.id || '' };
+};
 
 const sendViaSmtp = async ({ to, subject, text, html, from }) => {
   const host = (process.env.SMTP_HOST || '').trim();
@@ -151,7 +189,16 @@ export const sendTemplatedEmail = async ({
 
   try {
     let transportResult;
-    if (providerMode === 'brevo') {
+    if (providerMode === 'resend') {
+      transportResult = await sendViaResend({
+        to: cleanTo,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        fromEmail,
+        fromName,
+      });
+    } else if (providerMode === 'brevo') {
       transportResult = await sendViaBrevo({
         to: cleanTo,
         subject: rendered.subject,
