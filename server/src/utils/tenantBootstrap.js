@@ -16,6 +16,7 @@ import AttendanceAdjustment from '../models/AttendanceAdjustment.js';
 import PayrollMonthLock from '../models/PayrollMonthLock.js';
 import SalaryAttendancePolicy from '../models/SalaryAttendancePolicy.js';
 import LeaveType from '../models/LeaveType.js';
+import PlanDefinition from '../models/PlanDefinition.js';
 
 export const DEFAULT_TENANT_CODE = (process.env.DEFAULT_TENANT_CODE || 'GRIDNEST').trim().toUpperCase();
 export const DEFAULT_TENANT_NAME = process.env.DEFAULT_TENANT_NAME || 'GridNest Demo Company';
@@ -24,6 +25,141 @@ export const PLAN_DEFAULTS = {
   STARTER: { maxEmployees: 25, maxLocations: 3, whatsappMonthlyQuota: 0 },
   GROWTH: { maxEmployees: 150, maxLocations: 20, whatsappMonthlyQuota: 1000 },
   PRO: { maxEmployees: 1000, maxLocations: 100, whatsappMonthlyQuota: 10000 },
+};
+
+export const DEFAULT_PLAN_DEFINITIONS = [
+  {
+    planCode: 'STARTER',
+    displayName: 'Starter',
+    tagline: 'Essential GPS attendance & leave tracking for small teams',
+    monthlyPriceInr: 999,
+    limits: { maxEmployees: 25, maxLocations: 3, whatsappMonthlyQuota: 0 },
+    features: {
+      mobilePunch: true,
+      geofenceVerification: true,
+      selfieVerification: true,
+      locationQrPunch: false,
+      leaveManagement: true,
+      biometricSync: false,
+      payroll: false,
+      customReports: true,
+      bilingualUi: true,
+      whatsappAlerts: false,
+      allowWhiteLabel: false,
+    },
+  },
+  {
+    planCode: 'GROWTH',
+    displayName: 'Growth',
+    tagline: 'Multi-location QR, biometric devices & payroll for growing businesses',
+    monthlyPriceInr: 2499,
+    limits: { maxEmployees: 150, maxLocations: 20, whatsappMonthlyQuota: 1000 },
+    features: {
+      mobilePunch: true,
+      geofenceVerification: true,
+      selfieVerification: true,
+      locationQrPunch: true,
+      leaveManagement: true,
+      biometricSync: true,
+      payroll: true,
+      customReports: true,
+      bilingualUi: true,
+      whatsappAlerts: false,
+      allowWhiteLabel: true,
+    },
+  },
+  {
+    planCode: 'PRO',
+    displayName: 'Pro Enterprise',
+    tagline: 'Full workforce suite, white-label branding & priority scale',
+    monthlyPriceInr: 4999,
+    limits: { maxEmployees: 1000, maxLocations: 100, whatsappMonthlyQuota: 10000 },
+    features: {
+      mobilePunch: true,
+      geofenceVerification: true,
+      selfieVerification: true,
+      locationQrPunch: true,
+      leaveManagement: true,
+      biometricSync: true,
+      payroll: true,
+      customReports: true,
+      bilingualUi: true,
+      whatsappAlerts: false,
+      allowWhiteLabel: true,
+    },
+  },
+];
+
+export const ensureDefaultPlans = async () => {
+  for (const plan of DEFAULT_PLAN_DEFINITIONS) {
+    await PlanDefinition.findOneAndUpdate(
+      { planCode: plan.planCode },
+      { $setOnInsert: plan },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  }
+  return PlanDefinition.find().sort({ monthlyPriceInr: 1, planCode: 1 });
+};
+
+export const resolvePlanConfig = async (planCode = 'STARTER') => {
+  await ensureDefaultPlans();
+  const code = String(planCode || 'STARTER').toUpperCase();
+  const doc = await PlanDefinition.findOne({ planCode: code }).lean();
+  if (doc) return doc;
+  return DEFAULT_PLAN_DEFINITIONS.find((p) => p.planCode === code) || DEFAULT_PLAN_DEFINITIONS[0];
+};
+
+/**
+ * Evaluate whether a tenant's subscription has expired.
+ * If expired and autoHoldOnExpiry is enabled, transitions tenant.status to EXPIRED.
+ */
+export const evaluateTenantSubscription = async (tenant, now = new Date()) => {
+  if (!tenant) return { expired: false, message: '' };
+
+  if (tenant.status === 'EXPIRED') {
+    const endStr = tenant.subscription?.endDate
+      ? new Date(tenant.subscription.endDate).toLocaleDateString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        })
+      : null;
+    return {
+      expired: true,
+      message: endStr
+        ? `Your company subscription expired on ${endStr}. Please contact administrator to renew.`
+        : 'Your company subscription has expired. Please contact administrator to renew.',
+    };
+  }
+
+  const endDate = tenant.subscription?.endDate ? new Date(tenant.subscription.endDate) : null;
+  if (!endDate || Number.isNaN(endDate.getTime())) {
+    return { expired: false, message: '' };
+  }
+
+  const graceDays = Math.max(0, Number(tenant.subscription?.graceDays || 0));
+  const cutoff = new Date(endDate);
+  cutoff.setHours(23, 59, 59, 999);
+  cutoff.setDate(cutoff.getDate() + graceDays);
+
+  if (now > cutoff) {
+    if (tenant.subscription?.autoHoldOnExpiry !== false && typeof tenant.save === 'function') {
+      tenant.status = 'EXPIRED';
+      tenant.subscription.expiredAt = now;
+      await tenant.save();
+    }
+    const endStr = endDate.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    return {
+      expired: true,
+      message: `Your company subscription expired on ${endStr}. Please contact administrator to renew.`,
+    };
+  }
+
+  return { expired: false, message: '' };
 };
 
 /**
@@ -88,6 +224,7 @@ export const ensureTenantSidecars = async (tenant, brandingInput = {}, featuresI
       $setOnInsert: {
         tenantId,
         leaveManagement: featuresInput.leaveManagement ?? true,
+        mobilePunch: featuresInput.mobilePunch ?? true,
         payroll: featuresInput.payroll ?? true,
         whatsappAlerts: featuresInput.whatsappAlerts ?? false,
         biometricSync: featuresInput.biometricSync ?? true,
@@ -133,6 +270,7 @@ export const provisionTenantWorkspace = async ({
   status = 'ACTIVE',
   planCode = 'STARTER',
   limits = {},
+  subscription = {},
   defaultLanguage = 'en',
   billingNotes = '',
   ownerUserId = null,
@@ -142,6 +280,23 @@ export const provisionTenantWorkspace = async ({
   const cleanName = String(name || '').trim();
   const normalizedCode = normalizeCompanyCode(companyCode || cleanName.slice(0, 8));
   const resolvedSlug = slugifyCompany(slug || `${cleanName}-${normalizedCode}`);
+  const planConfig = await resolvePlanConfig(planCode);
+
+  const mergedLimits = {
+    maxEmployees: Number(limits.maxEmployees ?? planConfig.limits?.maxEmployees ?? 25),
+    maxLocations: Number(limits.maxLocations ?? planConfig.limits?.maxLocations ?? 3),
+    whatsappMonthlyQuota: Number(
+      limits.whatsappMonthlyQuota ?? planConfig.limits?.whatsappMonthlyQuota ?? 0
+    ),
+  };
+
+  const mergedFeatures = {
+    ...(planConfig.features || {}),
+    ...(features || {}),
+  };
+
+  const startDate = subscription.startDate ? new Date(subscription.startDate) : new Date();
+  const endDate = subscription.endDate ? new Date(subscription.endDate) : null;
 
   const tenant = await Tenant.create({
     name: cleanName,
@@ -149,13 +304,20 @@ export const provisionTenantWorkspace = async ({
     companyCode: normalizedCode,
     status,
     planCode,
-    limits: resolvePlanLimits(planCode, limits),
+    limits: mergedLimits,
+    subscription: {
+      startDate,
+      endDate,
+      graceDays: Number(subscription.graceDays || 0),
+      autoHoldOnExpiry: subscription.autoHoldOnExpiry !== false,
+      expiredAt: null,
+    },
     defaultLanguage: defaultLanguage === 'hi' ? 'hi' : 'en',
     billingNotes,
     ownerUserId,
   });
 
-  const sidecars = await ensureTenantSidecars(tenant, branding, features);
+  const sidecars = await ensureTenantSidecars(tenant, branding, mergedFeatures);
   await ensureDefaultLeaveTypes(tenant._id);
   return { tenant, ...sidecars };
 };

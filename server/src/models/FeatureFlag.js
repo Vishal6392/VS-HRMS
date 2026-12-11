@@ -9,6 +9,7 @@ const featureFlagSchema = new mongoose.Schema(
       unique: true,
     },
     leaveManagement: { type: Boolean, default: true },
+    mobilePunch: { type: Boolean, default: true },
     payroll: { type: Boolean, default: false },
     whatsappAlerts: { type: Boolean, default: false }, // Opt-in add-on (OFF by default)
     biometricSync: { type: Boolean, default: false },

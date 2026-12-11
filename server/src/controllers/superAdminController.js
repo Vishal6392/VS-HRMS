@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import Tenant from '../models/Tenant.js';
 import TenantBranding from '../models/TenantBranding.js';
 import FeatureFlag from '../models/FeatureFlag.js';
+import PlanDefinition from '../models/PlanDefinition.js';
 import User from '../models/User.js';
 import Employee from '../models/Employee.js';
 import Location from '../models/Location.js';
@@ -11,11 +13,14 @@ import RefreshToken from '../models/RefreshToken.js';
 import { logAudit } from '../services/auditService.js';
 import { isPasswordAcceptable } from '../config/securityConfig.js';
 import {
+  ensureDefaultPlans,
   ensureTenantSidecars,
   normalizeCompanyCode,
   provisionTenantWorkspace,
+  resolvePlanConfig,
   resolvePlanLimits,
 } from '../utils/tenantBootstrap.js';
+import { sendTemplatedEmail } from '../services/emailService.js';
 import { getTenantUsageStats } from '../utils/tenantQuota.js';
 import {
   formatUserResponse,
@@ -26,6 +31,7 @@ import {
 } from './authController.js';
 
 const FEATURE_KEYS = [
+  'mobilePunch',
   'leaveManagement',
   'payroll',
   'whatsappAlerts',
@@ -150,6 +156,7 @@ export const createTenant = async (req, res) => {
       planCode = 'STARTER',
       defaultLanguage = 'en',
       limits = {},
+      subscription = {},
       billingNotes = '',
       branding = {},
       features = {},
@@ -201,6 +208,7 @@ export const createTenant = async (req, res) => {
       status,
       planCode,
       limits,
+      subscription,
       defaultLanguage,
       billingNotes,
       branding,
@@ -287,6 +295,8 @@ export const updateTenant = async (req, res) => {
       status,
       planCode,
       limits,
+      subscription,
+      applyPlanFeatures = false,
       defaultLanguage,
       billingNotes,
       suspendedReason,
@@ -297,7 +307,18 @@ export const updateTenant = async (req, res) => {
     if (planCode !== undefined) {
       tenant.planCode = planCode;
       if (!limits) {
-        tenant.limits = resolvePlanLimits(planCode, tenant.limits);
+        const planCfg = await resolvePlanConfig(planCode);
+        tenant.limits = resolvePlanLimits(planCode, planCfg.limits || {});
+      }
+      if (applyPlanFeatures) {
+        const planCfg = await resolvePlanConfig(planCode);
+        const { features: fDoc } = await ensureTenantSidecars(tenant);
+        for (const key of FEATURE_KEYS) {
+          if (planCfg.features?.[key] !== undefined) {
+            fDoc[key] = Boolean(planCfg.features[key]);
+          }
+        }
+        await fDoc.save();
       }
     }
     if (limits !== undefined) {
@@ -306,18 +327,36 @@ export const updateTenant = async (req, res) => {
         ...limits,
       });
     }
+    if (subscription && typeof subscription === 'object') {
+      tenant.subscription = tenant.subscription || {};
+      if (subscription.startDate !== undefined) {
+        tenant.subscription.startDate = subscription.startDate ? new Date(subscription.startDate) : null;
+      }
+      if (subscription.endDate !== undefined) {
+        tenant.subscription.endDate = subscription.endDate ? new Date(subscription.endDate) : null;
+      }
+      if (subscription.graceDays !== undefined) {
+        tenant.subscription.graceDays = Math.max(0, Number(subscription.graceDays) || 0);
+      }
+      if (subscription.autoHoldOnExpiry !== undefined) {
+        tenant.subscription.autoHoldOnExpiry = Boolean(subscription.autoHoldOnExpiry);
+      }
+    }
     if (defaultLanguage !== undefined && ['en', 'hi'].includes(defaultLanguage)) {
       tenant.defaultLanguage = defaultLanguage;
     }
     if (billingNotes !== undefined) tenant.billingNotes = String(billingNotes || '');
     if (suspendedReason !== undefined) tenant.suspendedReason = String(suspendedReason || '');
-    if (status !== undefined && ['ACTIVE', 'TRIAL', 'SUSPENDED'].includes(status)) {
+    if (status !== undefined && ['ACTIVE', 'TRIAL', 'SUSPENDED', 'EXPIRED'].includes(status)) {
       tenant.status = status;
+      if (status === 'ACTIVE' || status === 'TRIAL') {
+        if (tenant.subscription) tenant.subscription.expiredAt = null;
+      }
     }
 
     await tenant.save();
 
-    if (tenant.status === 'SUSPENDED') {
+    if (tenant.status === 'SUSPENDED' || tenant.status === 'EXPIRED') {
       await revokeTenantRefreshTokens(tenant._id);
     }
 
@@ -537,6 +576,162 @@ export const getPlatformAuditLogs = async (req, res) => {
       page: Number(page),
       pages: Math.ceil(total / Number(limit)),
       data: logs,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getPlanDefinitions = async (req, res) => {
+  try {
+    const plans = await ensureDefaultPlans();
+    res.json({ success: true, data: plans });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updatePlanDefinition = async (req, res) => {
+  try {
+    const code = String(req.params.planCode || '').toUpperCase().trim();
+    if (!['STARTER', 'GROWTH', 'PRO'].includes(code)) {
+      return res.status(400).json({ success: false, message: 'Invalid plan code.' });
+    }
+    await ensureDefaultPlans();
+    const plan = await PlanDefinition.findOne({ planCode: code });
+    if (!plan) {
+      return res.status(404).json({ success: false, message: 'Plan definition not found.' });
+    }
+
+    const { displayName, tagline, monthlyPriceInr, limits, features, syncExistingTenants = false } = req.body;
+    if (displayName !== undefined && String(displayName).trim()) plan.displayName = String(displayName).trim();
+    if (tagline !== undefined) plan.tagline = String(tagline || '').trim();
+    if (monthlyPriceInr !== undefined) plan.monthlyPriceInr = Math.max(0, Number(monthlyPriceInr) || 0);
+    if (limits && typeof limits === 'object') {
+      if (limits.maxEmployees !== undefined) plan.limits.maxEmployees = Math.max(1, Number(limits.maxEmployees) || 25);
+      if (limits.maxLocations !== undefined) plan.limits.maxLocations = Math.max(1, Number(limits.maxLocations) || 3);
+      if (limits.whatsappMonthlyQuota !== undefined) {
+        plan.limits.whatsappMonthlyQuota = Math.max(0, Number(limits.whatsappMonthlyQuota) || 0);
+      }
+    }
+    if (features && typeof features === 'object') {
+      for (const key of Object.keys(plan.features.toObject())) {
+        if (features[key] !== undefined) {
+          plan.features[key] = Boolean(features[key]);
+        }
+      }
+    }
+    await plan.save();
+
+    if (syncExistingTenants) {
+      const matchingTenants = await Tenant.find({ planCode: code });
+      for (const t of matchingTenants) {
+        t.limits = {
+          maxEmployees: plan.limits.maxEmployees,
+          maxLocations: plan.limits.maxLocations,
+          whatsappMonthlyQuota: plan.limits.whatsappMonthlyQuota,
+        };
+        await t.save();
+        const { features: fDoc } = await ensureTenantSidecars(t);
+        for (const key of FEATURE_KEYS) {
+          if (plan.features[key] !== undefined) {
+            fDoc[key] = Boolean(plan.features[key]);
+          }
+        }
+        await fDoc.save();
+      }
+    }
+
+    await logAudit({
+      req,
+      scope: 'PLATFORM',
+      action: 'PLAN_DEFINITION_UPDATED',
+      targetModel: 'PlanDefinition',
+      targetId: plan._id,
+      targetIdentifier: plan.planCode,
+      details: `Updated ${plan.planCode} plan limits and module matrix`,
+    });
+
+    res.json({ success: true, message: `${plan.displayName} plan updated.`, data: plan });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const resetTenantOwnerPassword = async (req, res) => {
+  try {
+    const tenant = await Tenant.findById(req.params.id);
+    if (!tenant) {
+      return res.status(404).json({ success: false, message: 'Company workspace not found.' });
+    }
+
+    const ownerUser = tenant.ownerUserId
+      ? await User.findById(tenant.ownerUserId)
+      : await User.findOne({ tenantId: tenant._id, accessRole: 'OWNER' });
+
+    if (!ownerUser) {
+      return res.status(404).json({ success: false, message: 'Company Owner account not found.' });
+    }
+
+    const customPassword = String(req.body.newPassword || '').trim();
+    const generatedPassword =
+      customPassword ||
+      `Gn#${crypto.randomBytes(4).toString('hex').toUpperCase()}@${crypto.randomInt(10, 99)}`;
+
+    const pwCheck = isPasswordAcceptable(generatedPassword);
+    if (!pwCheck.valid) {
+      return res.status(400).json({ success: false, message: pwCheck.message });
+    }
+
+    ownerUser.password = generatedPassword;
+    ownerUser.mustChangePassword = true;
+    ownerUser.failedLoginAttempts = 0;
+    ownerUser.lockUntil = null;
+    await ownerUser.save();
+
+    await RefreshToken.updateMany(
+      { user: ownerUser._id, revokedAt: null },
+      { $set: { revokedAt: new Date() } }
+    );
+
+    await logAudit({
+      req,
+      tenantId: tenant._id,
+      scope: 'PLATFORM',
+      action: 'OWNER_PASSWORD_REGENERATED',
+      targetModel: 'User',
+      targetId: ownerUser._id,
+      targetIdentifier: `${ownerUser.email} (${tenant.companyCode})`,
+      details: `Platform SuperAdmin regenerated temporary password for ${tenant.name} Owner (${ownerUser.email})`,
+    });
+
+    let emailSent = false;
+    if (req.body.sendEmail && ownerUser.email) {
+      const { branding } = await ensureTenantSidecars(tenant);
+      const emailRes = await sendTemplatedEmail({
+        tenantId: tenant._id,
+        to: ownerUser.email,
+        templateKey: 'OTP_RESET',
+        language: tenant.defaultLanguage || 'en',
+        branding,
+        companyName: tenant.name,
+        data: {
+          fullName: ownerUser.name || ownerUser.email,
+          otp: generatedPassword,
+        },
+        metadata: { action: 'OWNER_PASSWORD_REGENERATED' },
+      });
+      emailSent = Boolean(emailRes.sent);
+    }
+
+    res.json({
+      success: true,
+      message: `Temporary password regenerated for ${ownerUser.email}.`,
+      data: {
+        ownerEmail: ownerUser.email,
+        temporaryPassword: generatedPassword,
+        emailSent,
+      },
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

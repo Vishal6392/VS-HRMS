@@ -17,6 +17,11 @@ import {
   XCircle,
   LogOut,
   AlertTriangle,
+  KeyRound,
+  Layers,
+  Calendar,
+  Copy,
+  Check,
 } from 'lucide-react';
 import api from '../../api/axios';
 import { useAuth } from '../../context/AuthContext';
@@ -25,16 +30,53 @@ import { Modal } from '../../components/common/Modal';
 import { formatDate } from '../../utils/formatters';
 
 const FEATURE_META = [
-  { key: 'leaveManagement', label: 'Leave & Comp-Off Management' },
-  { key: 'payroll', label: 'Salary & Payroll Summary' },
-  { key: 'whatsappAlerts', label: 'WhatsApp Alerts (Phase 6 Add-on)' },
-  { key: 'biometricSync', label: 'Biometric Device Sync Structure' },
-  { key: 'selfieVerification', label: 'Live Selfie Verification' },
+  { key: 'mobilePunch', label: 'Mobile GPS Check-In / Out' },
   { key: 'geofenceVerification', label: 'GPS Geofence Verification' },
+  { key: 'selfieVerification', label: 'Live Selfie Verification' },
   { key: 'locationQrPunch', label: 'Location QR Code Punch' },
-  { key: 'bilingualUi', label: 'Bilingual UI (EN / हिं)' },
+  { key: 'leaveManagement', label: 'Leave & Comp-Off Management' },
+  { key: 'biometricSync', label: 'Biometric Device Sync Structure' },
+  { key: 'payroll', label: 'Salary & Payroll Summary' },
   { key: 'customReports', label: 'Custom Reports & Exports' },
+  { key: 'bilingualUi', label: 'Bilingual UI (EN / हिं)' },
+  { key: 'whatsappAlerts', label: 'WhatsApp Alerts (Phase 6 Add-on)' },
 ];
+
+const PLAN_FEATURE_META = [
+  ...FEATURE_META,
+  { key: 'allowWhiteLabel', label: 'White-Label (Hide Powered by GridNest)' },
+];
+
+const toDateInput = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+};
+
+const addMonthsToDateStr = (startStr, months) => {
+  const base = startStr ? new Date(`${startStr}T00:00:00`) : new Date();
+  base.setMonth(base.getMonth() + months);
+  return base.toISOString().slice(0, 10);
+};
+
+const getSubscriptionBadge = (tenant) => {
+  if (tenant.status === 'EXPIRED') {
+    return { label: 'EXPIRED', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+  }
+  const end = tenant.subscription?.endDate ? new Date(tenant.subscription.endDate) : null;
+  if (!end || Number.isNaN(end.getTime())) {
+    return { label: 'Lifetime / No End', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+  }
+  const diffDays = Math.ceil((end.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+  if (diffDays < 0) {
+    return { label: 'EXPIRED', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+  }
+  if (diffDays <= 7) {
+    return { label: `${diffDays}d left`, cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+  }
+  return { label: `${diffDays}d left`, cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+};
 
 export const SuperAdminConsole = () => {
   const { user, logout, startImpersonation } = useAuth();
@@ -43,6 +85,9 @@ export const SuperAdminConsole = () => {
   const [activeTab, setActiveTab] = useState('tenants');
   const [overview, setOverview] = useState(null);
   const [tenants, setTenants] = useState([]);
+  const [plans, setPlans] = useState([]);
+  const [planSavingCode, setPlanSavingCode] = useState('');
+  const [syncExistingOnPlanSave, setSyncExistingOnPlanSave] = useState(false);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -59,11 +104,21 @@ export const SuperAdminConsole = () => {
     defaultLanguage: 'en',
     maxEmployees: 25,
     maxLocations: 3,
+    subscriptionStartDate: new Date().toISOString().slice(0, 10),
+    subscriptionEndDate: '',
     billingNotes: '',
     ownerName: '',
     ownerEmail: '',
     ownerPassword: '',
   });
+
+  // Reset Owner Password Modal
+  const [resetPwTarget, setResetPwTarget] = useState(null);
+  const [resetPwCustom, setResetPwCustom] = useState('');
+  const [resetPwSendEmail, setResetPwSendEmail] = useState(false);
+  const [resetPwSaving, setResetPwSaving] = useState(false);
+  const [resetPwResult, setResetPwResult] = useState(null);
+  const [copiedPw, setCopiedPw] = useState(false);
 
   // Edit Quotas & Plan Modal
   const [editTenantTarget, setEditTenantTarget] = useState(null);
@@ -83,12 +138,14 @@ export const SuperAdminConsole = () => {
   const loadConsoleData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ovRes, tRes] = await Promise.all([
+      const [ovRes, tRes, pRes] = await Promise.all([
         api.get('/superadmin/overview'),
         api.get('/superadmin/tenants'),
+        api.get('/superadmin/plans'),
       ]);
       if (ovRes.data.success) setOverview(ovRes.data.data);
       if (tRes.data.success) setTenants(tRes.data.data);
+      if (pRes.data.success) setPlans(pRes.data.data || []);
     } catch (err) {
       setAlert({ type: 'error', message: err.response?.data?.message || 'Failed to load platform console.' });
     } finally {
@@ -114,12 +171,15 @@ export const SuperAdminConsole = () => {
   }, [activeTab, loadAuditLogs]);
 
   const handlePlanChangePreset = (planCode) => {
+    const matched = plans.find((p) => p.planCode === planCode);
     const presets = {
       STARTER: { maxEmployees: 25, maxLocations: 3 },
       GROWTH: { maxEmployees: 150, maxLocations: 20 },
       PRO: { maxEmployees: 1000, maxLocations: 100 },
     };
-    const p = presets[planCode] || presets.STARTER;
+    const p = matched?.limits
+      ? { maxEmployees: matched.limits.maxEmployees, maxLocations: matched.limits.maxLocations }
+      : presets[planCode] || presets.STARTER;
     setCreateForm((prev) => ({ ...prev, planCode, ...p }));
   };
 
@@ -138,6 +198,10 @@ export const SuperAdminConsole = () => {
           maxEmployees: Number(createForm.maxEmployees),
           maxLocations: Number(createForm.maxLocations),
         },
+        subscription: {
+          startDate: createForm.subscriptionStartDate || null,
+          endDate: createForm.subscriptionEndDate || null,
+        },
         ownerName: createForm.ownerName,
         ownerEmail: createForm.ownerEmail,
         ownerPassword: createForm.ownerPassword,
@@ -152,6 +216,8 @@ export const SuperAdminConsole = () => {
           defaultLanguage: 'en',
           maxEmployees: 25,
           maxLocations: 3,
+          subscriptionStartDate: new Date().toISOString().slice(0, 10),
+          subscriptionEndDate: '',
           billingNotes: '',
           ownerName: '',
           ownerEmail: '',
@@ -193,6 +259,9 @@ export const SuperAdminConsole = () => {
       defaultLanguage: tenant.defaultLanguage || 'en',
       maxEmployees: tenant.limits?.maxEmployees ?? 25,
       maxLocations: tenant.limits?.maxLocations ?? 3,
+      subscriptionStartDate: toDateInput(tenant.subscription?.startDate || tenant.createdAt),
+      subscriptionEndDate: toDateInput(tenant.subscription?.endDate),
+      applyPlanFeatures: false,
       billingNotes: tenant.billingNotes || '',
       showPoweredByGridNest: tenant.branding?.showPoweredByGridNest !== false,
     });
@@ -206,11 +275,16 @@ export const SuperAdminConsole = () => {
         name: editForm.name,
         status: editForm.status,
         planCode: editForm.planCode,
+        applyPlanFeatures: Boolean(editForm.applyPlanFeatures),
         defaultLanguage: editForm.defaultLanguage,
         billingNotes: editForm.billingNotes,
         limits: {
           maxEmployees: Number(editForm.maxEmployees),
           maxLocations: Number(editForm.maxLocations),
+        },
+        subscription: {
+          startDate: editForm.subscriptionStartDate || null,
+          endDate: editForm.subscriptionEndDate || null,
         },
         branding: {
           showPoweredByGridNest: editForm.showPoweredByGridNest,
@@ -267,6 +341,54 @@ export const SuperAdminConsole = () => {
       setAlert({ type: 'error', message: err.response?.data?.message || 'Support login failed.' });
     } finally {
       setImpersonating(false);
+    }
+  };
+
+  const handleSavePlan = async (plan) => {
+    setPlanSavingCode(plan.planCode);
+    setAlert(null);
+    try {
+      const res = await api.put(`/superadmin/plans/${plan.planCode}`, {
+        displayName: plan.displayName,
+        tagline: plan.tagline,
+        monthlyPriceInr: Number(plan.monthlyPriceInr) || 0,
+        limits: {
+          maxEmployees: Number(plan.limits?.maxEmployees) || 25,
+          maxLocations: Number(plan.limits?.maxLocations) || 3,
+          whatsappMonthlyQuota: Number(plan.limits?.whatsappMonthlyQuota) || 0,
+        },
+        features: plan.features,
+        syncExistingTenants: syncExistingOnPlanSave,
+      });
+      if (res.data.success) {
+        setAlert({ type: 'success', message: res.data.message });
+        loadConsoleData();
+      }
+    } catch (err) {
+      setAlert({ type: 'error', message: err.response?.data?.message || 'Failed to save plan.' });
+    } finally {
+      setPlanSavingCode('');
+    }
+  };
+
+  const handleResetOwnerPassword = async (e) => {
+    e.preventDefault();
+    if (!resetPwTarget) return;
+    setResetPwSaving(true);
+    setResetPwResult(null);
+    try {
+      const res = await api.post(`/superadmin/tenants/${resetPwTarget._id}/reset-owner-password`, {
+        ...(resetPwCustom.trim() ? { newPassword: resetPwCustom.trim() } : {}),
+        sendEmail: resetPwSendEmail,
+      });
+      if (res.data.success) {
+        setResetPwResult(res.data.data);
+        setAlert({ type: 'success', message: res.data.message });
+      }
+    } catch (err) {
+      setAlert({ type: 'error', message: err.response?.data?.message || 'Password reset failed.' });
+    } finally {
+      setResetPwSaving(false);
     }
   };
 
@@ -385,6 +507,16 @@ export const SuperAdminConsole = () => {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('plans')}
+              className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                activeTab === 'plans' ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Plans & Modules
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('audit')}
               className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 activeTab === 'audit' ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-50'
@@ -485,14 +617,29 @@ export const SuperAdminConsole = () => {
                           <div>Loc: {t.usage?.totalLocations ?? 0} / {t.limits?.maxLocations ?? 3}</div>
                         </td>
                         <td className="px-4 py-4">
-                          {t.status === 'SUSPENDED' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                              <XCircle className="w-3 h-3" /> SUSPENDED
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3" /> {t.status}
-                            </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {t.status === 'SUSPENDED' || t.status === 'EXPIRED' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                <XCircle className="w-3 h-3" /> {t.status}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3" /> {t.status}
+                              </span>
+                            )}
+                            {(() => {
+                              const subBadge = getSubscriptionBadge(t);
+                              return (
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${subBadge.cls}`}>
+                                  {subBadge.label}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          {t.subscription?.endDate && (
+                            <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                              Ends: {toDateInput(t.subscription.endDate)}
+                            </div>
                           )}
                         </td>
                         <td className="px-5 py-4">
@@ -501,12 +648,26 @@ export const SuperAdminConsole = () => {
                               type="button"
                               onClick={() => handleToggleStatus(t)}
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                                t.status === 'SUSPENDED'
+                                t.status === 'SUSPENDED' || t.status === 'EXPIRED'
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                                   : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
                               }`}
                             >
-                              {t.status === 'SUSPENDED' ? 'Activate' : 'Suspend'}
+                              {t.status === 'SUSPENDED' || t.status === 'EXPIRED' ? 'Activate' : 'Suspend'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetPwTarget(t);
+                                setResetPwCustom('');
+                                setResetPwSendEmail(false);
+                                setResetPwResult(null);
+                                setCopiedPw(false);
+                              }}
+                              title="Regenerate Owner Password"
+                              className="p-1.5 rounded-lg border border-slate-200 text-amber-600 hover:bg-amber-50"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -544,8 +705,144 @@ export const SuperAdminConsole = () => {
               </table>
             </div>
           </div>
+        ) : activeTab === 'plans' ? (
+          /* Tab 2: Enterprise Plan Catalog & Module Matrix */
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Plan & Module Definitions (STARTER / GROWTH / PRO)</h2>
+                <p className="text-xs text-slate-500">
+                  Define quotas and module access for each tier. New companies inherit these automatically.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncExistingOnPlanSave}
+                  onChange={(e) => setSyncExistingOnPlanSave(e.target.checked)}
+                  className="w-4 h-4 accent-brand-600"
+                />
+                Sync changes to existing companies on that plan
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {plans.map((plan) => (
+                <div key={plan.planCode} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-4 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {plan.planCode}
+                      </span>
+                      <input
+                        type="text"
+                        value={plan.displayName || ''}
+                        onChange={(e) =>
+                          setPlans((prev) =>
+                            prev.map((p) => (p.planCode === plan.planCode ? { ...p, displayName: e.target.value } : p))
+                          )
+                        }
+                        className="mt-1.5 block w-full font-bold text-base text-slate-900 border-b border-transparent focus:border-brand-500 outline-none"
+                      />
+                    </div>
+                    <div className="text-right">
+                      <label className="text-[10px] text-slate-400 block">₹ / Month</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={plan.monthlyPriceInr ?? 0}
+                        onChange={(e) =>
+                          setPlans((prev) =>
+                            prev.map((p) =>
+                              p.planCode === plan.planCode ? { ...p, monthlyPriceInr: e.target.value } : p
+                            )
+                          )
+                        }
+                        className="w-20 px-2 py-1 border border-slate-200 rounded-lg text-right font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Max Employees</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={plan.limits?.maxEmployees ?? 25}
+                        onChange={(e) =>
+                          setPlans((prev) =>
+                            prev.map((p) =>
+                              p.planCode === plan.planCode
+                                ? { ...p, limits: { ...p.limits, maxEmployees: e.target.value } }
+                                : p
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Max Locations</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={plan.limits?.maxLocations ?? 3}
+                        onChange={(e) =>
+                          setPlans((prev) =>
+                            prev.map((p) =>
+                              p.planCode === plan.planCode
+                                ? { ...p, limits: { ...p.limits, maxLocations: e.target.value } }
+                                : p
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50 font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                    {PLAN_FEATURE_META.map((fm) => (
+                      <label
+                        key={fm.key}
+                        className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      >
+                        <span className="text-slate-700 font-medium">{fm.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(plan.features?.[fm.key])}
+                          onChange={(e) =>
+                            setPlans((prev) =>
+                              prev.map((p) =>
+                                p.planCode === plan.planCode
+                                  ? { ...p, features: { ...p.features, [fm.key]: e.target.checked } }
+                                  : p
+                              )
+                            )
+                          }
+                          className="w-4 h-4 accent-brand-600"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    className="w-full"
+                    isLoading={planSavingCode === plan.planCode}
+                    onClick={() => handleSavePlan(plan)}
+                  >
+                    Save {plan.planCode} Plan
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
         ) : (
-          /* Tab 2: Platform Audit Logs */
+          /* Tab 3: Platform Audit Logs */
           <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -656,6 +953,52 @@ export const SuperAdminConsole = () => {
                 value={createForm.maxLocations}
                 onChange={(e) => setCreateForm({ ...createForm, maxLocations: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div>
+              <label className="block font-semibold uppercase text-slate-600 mb-1 flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5" /> Subscription Start Date
+              </label>
+              <input
+                type="date"
+                value={createForm.subscriptionStartDate || ''}
+                onChange={(e) => setCreateForm({ ...createForm, subscriptionStartDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-semibold uppercase text-slate-600">Subscription End Date</label>
+                <div className="flex gap-1">
+                  {[
+                    { l: '+1M', m: 1 },
+                    { l: '+3M', m: 3 },
+                    { l: '+1Y', m: 12 },
+                  ].map((b) => (
+                    <button
+                      key={b.l}
+                      type="button"
+                      onClick={() =>
+                        setCreateForm((prev) => ({
+                          ...prev,
+                          subscriptionEndDate: addMonthsToDateStr(prev.subscriptionStartDate, b.m),
+                        }))
+                      }
+                      className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100"
+                    >
+                      {b.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="date"
+                value={createForm.subscriptionEndDate || ''}
+                onChange={(e) => setCreateForm({ ...createForm, subscriptionEndDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white"
               />
             </div>
           </div>
@@ -775,6 +1118,7 @@ export const SuperAdminConsole = () => {
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="TRIAL">TRIAL</option>
                 <option value="SUSPENDED">SUSPENDED</option>
+                <option value="EXPIRED">EXPIRED</option>
               </select>
             </div>
             <div>
@@ -788,7 +1132,61 @@ export const SuperAdminConsole = () => {
                 <option value="hi">Hindi (हिन्दी)</option>
               </select>
             </div>
+            <div>
+              <label className="block font-semibold uppercase text-slate-600 mb-1">Subscription Start</label>
+              <input
+                type="date"
+                value={editForm.subscriptionStartDate || ''}
+                onChange={(e) => setEditForm({ ...editForm, subscriptionStartDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-semibold uppercase text-slate-600">Subscription End</label>
+                <div className="flex gap-1">
+                  {[
+                    { l: '+1M', m: 1 },
+                    { l: '+1Y', m: 12 },
+                  ].map((b) => (
+                    <button
+                      key={b.l}
+                      type="button"
+                      onClick={() =>
+                        setEditForm((prev) => ({
+                          ...prev,
+                          status: 'ACTIVE',
+                          subscriptionEndDate: addMonthsToDateStr(
+                            prev.subscriptionEndDate || prev.subscriptionStartDate,
+                            b.m
+                          ),
+                        }))
+                      }
+                      className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-700 rounded hover:bg-emerald-100"
+                    >
+                      {b.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="date"
+                value={editForm.subscriptionEndDate || ''}
+                onChange={(e) => setEditForm({ ...editForm, subscriptionEndDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50"
+              />
+            </div>
           </div>
+
+          <label className="flex items-center gap-2 text-slate-700 font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(editForm.applyPlanFeatures)}
+              onChange={(e) => setEditForm({ ...editForm, applyPlanFeatures: e.target.checked })}
+              className="w-4 h-4 accent-brand-600"
+            />
+            Apply selected Plan&apos;s module defaults to this company
+          </label>
 
           <div>
             <label className="block font-semibold uppercase text-slate-600 mb-1">Billing / Reference Notes</label>
@@ -876,6 +1274,75 @@ export const SuperAdminConsole = () => {
             </Button>
             <Button type="submit" variant="primary" size="sm" isLoading={impersonating}>
               Enter Support Mode
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal 5: Regenerate Client Owner Password */}
+      <Modal
+        isOpen={Boolean(resetPwTarget)}
+        onClose={() => setResetPwTarget(null)}
+        title={`Regenerate Owner Password — ${resetPwTarget?.name || ''}`}
+        subtitle={`Owner: ${resetPwTarget?.owner?.email || ''}`}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleResetOwnerPassword} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-semibold uppercase text-slate-600 mb-1">
+              Custom Temporary Password (leave blank to auto-generate)
+            </label>
+            <input
+              type="text"
+              minLength={8}
+              placeholder="Auto-generate strong 12-char password"
+              value={resetPwCustom}
+              onChange={(e) => setResetPwCustom(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 font-mono"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-slate-700 font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={resetPwSendEmail}
+              onChange={(e) => setResetPwSendEmail(e.target.checked)}
+              className="w-4 h-4 accent-brand-600"
+            />
+            Also send temporary password to owner&apos;s email
+          </label>
+
+          {resetPwResult && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+              <div className="font-semibold text-emerald-900">
+                New Temporary Password (client must change on next login):
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-emerald-200">
+                <code className="font-mono text-sm font-bold text-slate-900">
+                  {resetPwResult.temporaryPassword}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(resetPwResult.temporaryPassword);
+                    setCopiedPw(true);
+                    setTimeout(() => setCopiedPw(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold"
+                >
+                  {copiedPw ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedPw ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button type="button" variant="outline" size="sm" onClick={() => setResetPwTarget(null)}>
+              Close
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={resetPwSaving}>
+              Regenerate Password
             </Button>
           </div>
         </form>

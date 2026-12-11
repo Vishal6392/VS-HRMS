@@ -1,7 +1,7 @@
 import Tenant from '../models/Tenant.js';
 import Employee from '../models/Employee.js';
 import EmployeeLocationAssignment from '../models/EmployeeLocationAssignment.js';
-import { ensureTenantSidecars } from '../utils/tenantBootstrap.js';
+import { ensureTenantSidecars, evaluateTenantSubscription } from '../utils/tenantBootstrap.js';
 
 export const ROLES = {
   PLATFORM_SUPERADMIN: 'PLATFORM_SUPERADMIN',
@@ -113,6 +113,14 @@ export const attachTenantContext = async (req, user, decoded = {}) => {
     );
     err.statusCode = 403;
     err.code = 'TENANT_SUSPENDED';
+    throw err;
+  }
+
+  const subCheck = await evaluateTenantSubscription(tenant);
+  if (subCheck.expired) {
+    const err = new Error(subCheck.message);
+    err.statusCode = 403;
+    err.code = 'SUBSCRIPTION_EXPIRED';
     throw err;
   }
 

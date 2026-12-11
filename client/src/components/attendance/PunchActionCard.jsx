@@ -168,15 +168,17 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess, onQrComplete }
           {/* 1. If not checked in: [ CHECK IN ] + optional Location QR */}
           {!hasCheckedIn && (
             <>
-              <Button
-                variant="success"
-                size="xl"
-                onClick={() => handleOpenVerification('CHECK_IN')}
-                icon={LogIn}
-                className="flex-1 text-base py-4 shadow-emerald-500/20 shadow-lg font-bold"
-              >
-                CHECK IN NOW
-              </Button>
+              {features?.mobilePunch !== false && (
+                <Button
+                  variant="success"
+                  size="xl"
+                  onClick={() => handleOpenVerification('CHECK_IN')}
+                  icon={LogIn}
+                  className="flex-1 text-base py-4 shadow-emerald-500/20 shadow-lg font-bold"
+                >
+                  CHECK IN NOW
+                </Button>
+              )}
               {features?.locationQrPunch !== false && (
                 <Button
                   variant="outline"
@@ -188,32 +190,41 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess, onQrComplete }
                   Scan Location QR
                 </Button>
               )}
+              {features?.mobilePunch === false && features?.locationQrPunch === false && (
+                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium text-center">
+                  Mobile GPS & QR punch are disabled on your company plan. Please use your biometric terminal.
+                </div>
+              )}
             </>
           )}
 
           {/* 2. If working: [ START BREAK ] and [ CHECK OUT ] */}
           {isWorking && (
             <>
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={() => handleBreakPunch('BREAK_START')}
-                isLoading={isBreakSubmitting}
-                icon={Coffee}
-                className="flex-1 py-3.5 bg-blue-600 hover:bg-blue-700 shadow-blue-500/20 font-bold"
-              >
-                START LUNCH
-              </Button>
+              {features?.mobilePunch !== false && (
+                <>
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    onClick={() => handleBreakPunch('BREAK_START')}
+                    isLoading={isBreakSubmitting}
+                    icon={Coffee}
+                    className="flex-1 py-3.5 bg-blue-600 hover:bg-blue-700 shadow-blue-500/20 font-bold"
+                  >
+                    START LUNCH
+                  </Button>
 
-              <Button
-                variant="danger"
-                size="lg"
-                onClick={() => handleOpenVerification('CHECK_OUT')}
-                icon={LogOut}
-                className="flex-1 py-3.5 shadow-rose-500/20 font-bold"
-              >
-                CHECK OUT
-              </Button>
+                  <Button
+                    variant="danger"
+                    size="lg"
+                    onClick={() => handleOpenVerification('CHECK_OUT')}
+                    icon={LogOut}
+                    className="flex-1 py-3.5 shadow-rose-500/20 font-bold"
+                  >
+                    CHECK OUT
+                  </Button>
+                </>
+              )}
 
               {features?.locationQrPunch !== false && (
                 <Button

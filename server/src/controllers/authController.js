@@ -6,7 +6,11 @@ import Tenant from '../models/Tenant.js';
 import RefreshToken from '../models/RefreshToken.js';
 import PasswordResetOtp from '../models/PasswordResetOtp.js';
 import { logAudit } from '../services/auditService.js';
-import { ensureTenantSidecars, normalizeCompanyCode } from '../utils/tenantBootstrap.js';
+import {
+  ensureTenantSidecars,
+  evaluateTenantSubscription,
+  normalizeCompanyCode,
+} from '../utils/tenantBootstrap.js';
 import { resolveAccessRole, ROLES } from '../middleware/tenantScope.js';
 import { sendTemplatedEmail } from '../services/emailService.js';
 import {
@@ -38,6 +42,7 @@ export const serializeTenantSummary = (tenant) => {
     status: tenant.status,
     planCode: tenant.planCode,
     limits: tenant.limits,
+    subscription: tenant.subscription || null,
     defaultLanguage: tenant.defaultLanguage || 'en',
   };
 };
@@ -69,6 +74,7 @@ export const serializeFeaturesSummary = (features) => {
   if (!features) return null;
   return {
     leaveManagement: features.leaveManagement !== false,
+    mobilePunch: features.mobilePunch !== false,
     payroll: features.payroll !== false,
     whatsappAlerts: features.whatsappAlerts === true,
     biometricSync: features.biometricSync !== false,
@@ -295,6 +301,14 @@ export const login = async (req, res) => {
           message: tenant.suspendedReason || 'Company workspace is suspended. Contact platform administrator.',
         });
       }
+      const subCheck = await evaluateTenantSubscription(tenant);
+      if (subCheck.expired) {
+        return res.status(403).json({
+          success: false,
+          code: 'SUBSCRIPTION_EXPIRED',
+          message: subCheck.message,
+        });
+      }
     }
 
     user.failedLoginAttempts = 0;
@@ -394,6 +408,18 @@ export const refreshAccessToken = async (req, res) => {
         code: 'TENANT_SUSPENDED',
         message: tenant.suspendedReason || 'Company workspace is suspended.',
       });
+    }
+    if (!isUserSuperAdmin(user) && tenant) {
+      const subCheck = await evaluateTenantSubscription(tenant);
+      if (subCheck.expired) {
+        await RefreshToken.updateMany({ user: stored.user, revokedAt: null }, { $set: { revokedAt: new Date() } });
+        res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(false));
+        return res.status(403).json({
+          success: false,
+          code: 'SUBSCRIPTION_EXPIRED',
+          message: subCheck.message,
+        });
+      }
     }
 
     // Rotate refresh token

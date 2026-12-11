@@ -23,9 +23,16 @@ const tenantSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['ACTIVE', 'TRIAL', 'SUSPENDED'],
+      enum: ['ACTIVE', 'TRIAL', 'SUSPENDED', 'EXPIRED'],
       default: 'ACTIVE',
       index: true,
+    },
+    subscription: {
+      startDate: { type: Date, default: null },
+      endDate: { type: Date, default: null },
+      graceDays: { type: Number, default: 0, min: 0, max: 30 },
+      autoHoldOnExpiry: { type: Boolean, default: true },
+      expiredAt: { type: Date, default: null },
     },
     planCode: {
       type: String,

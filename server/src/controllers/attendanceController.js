@@ -79,6 +79,14 @@ export const checkPunchLocation = async (req, res) => {
 
 export const punchAttendance = async (req, res) => {
   try {
+    if (req.features?.mobilePunch === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'FEATURE_DISABLED',
+        message: 'Mobile GPS attendance is not enabled in your company plan.',
+      });
+    }
+
     const { eventType, latitude, longitude, accuracy, photoUrl = '', breakType = 'LUNCH', notes = '' } = req.body;
 
     if (!eventType || !['CHECK_IN', 'BREAK_START', 'BREAK_END', 'CHECK_OUT'].includes(eventType)) {
