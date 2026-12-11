@@ -242,6 +242,8 @@ export const sendTemplatedEmail = async ({
       });
     } else if (transportResult.provider === 'console') {
       console.log(`📧 [DEV EMAIL -> ${cleanTo}] [${rendered.language}] ${rendered.subject}`);
+    } else {
+      console.log(`📧 [EMAIL SENT -> ${cleanTo}] [${transportResult.provider}] id=${transportResult.messageId}`);
     }
 
     await EmailLog.create({
