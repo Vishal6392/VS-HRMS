@@ -33,6 +33,7 @@ export const Login = () => {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
+  const [activeSessionPrompt, setActiveSessionPrompt] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -82,8 +83,7 @@ export const Login = () => {
   const [forgotError, setForgotError] = useState(null);
   const [forgotSuccessMessage, setForgotSuccessMessage] = useState(null);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const submitLogin = async (sessionAction = '') => {
     if (!identifier || !password) {
       setErrorMessage('Please enter both Email/Employee ID and Password.');
       return;
@@ -93,8 +93,9 @@ export const Login = () => {
     setErrorMessage(null);
 
     try {
-      const res = await login(identifier, password, companyCode.trim(), rememberMe);
+      const res = await login(identifier, password, companyCode.trim(), rememberMe, sessionAction);
       if (res.success) {
+        setActiveSessionPrompt(null);
         if (res.user.mustChangePassword) {
           navigate('/change-password');
         } else if (res.user.isPlatformSuperAdmin) {
@@ -108,6 +109,13 @@ export const Login = () => {
         setErrorMessage(res.message || 'Invalid credentials.');
       }
     } catch (err) {
+      if (err.response?.data?.code === 'ACTIVE_SESSION_EXISTS') {
+        setActiveSessionPrompt({
+          count: err.response.data.activeSessionsCount || 1,
+          sessions: err.response.data.activeSessions || [],
+        });
+        return;
+      }
       if (err.response?.data?.code === 'COMPANY_CODE_REQUIRED') {
         setRequiresCompanyCode(true);
       }
@@ -117,6 +125,11 @@ export const Login = () => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    await submitLogin('');
   };
 
   const openForgotModal = () => {
@@ -608,6 +621,66 @@ export const Login = () => {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active Session Conflict Modal (Keep Both vs Logout Other Device) */}
+      {activeSessionPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Already Logged In Elsewhere</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  This account currently has {activeSessionPrompt.count} active session(s). Choose how you want to continue:
+                </p>
+              </div>
+            </div>
+
+            {activeSessionPrompt.sessions?.length > 0 && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 max-h-32 overflow-y-auto">
+                {activeSessionPrompt.sessions.map((s, idx) => (
+                  <div key={idx} className="text-xs text-slate-700 flex items-center justify-between gap-2">
+                    <span className="font-semibold">{s.device}</span>
+                    <span className="font-mono text-[11px] text-slate-500">{s.ip}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                variant="danger"
+                size="md"
+                isLoading={isLoading}
+                onClick={() => submitLogin('TAKEOVER')}
+                className="w-full"
+              >
+                Logout Other Device &amp; Login Here
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                isLoading={isLoading}
+                onClick={() => submitLogin('KEEP_BOTH')}
+                className="w-full"
+              >
+                Keep Both Devices Logged In
+              </Button>
+              <button
+                type="button"
+                onClick={() => setActiveSessionPrompt(null)}
+                className="w-full text-center text-xs text-slate-500 hover:text-slate-700 py-1"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

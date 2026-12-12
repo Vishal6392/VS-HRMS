@@ -37,6 +37,17 @@ export const protect = async (req, res, next) => {
       });
     }
 
+    if (user.sessionInvalidatedBefore) {
+      const issuedAtMs = decoded.sidIssuedAt || (decoded.iat ? decoded.iat * 1000 : 0);
+      if (issuedAtMs && issuedAtMs < user.sessionInvalidatedBefore.getTime()) {
+        return res.status(401).json({
+          success: false,
+          code: 'SESSION_TAKEN_OVER',
+          message: 'Logged out because your account signed in on another device.',
+        });
+      }
+    }
+
     try {
       await attachTenantContext(req, user, decoded);
     } catch (tenantErr) {

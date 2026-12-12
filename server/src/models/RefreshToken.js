@@ -38,4 +38,6 @@ const refreshTokenSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+refreshTokenSchema.index({ user: 1, revokedAt: 1, expiresAt: 1 });
+
 export default mongoose.model('RefreshToken', refreshTokenSchema);

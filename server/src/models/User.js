@@ -81,6 +81,10 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    sessionInvalidatedBefore: {
+      type: Date,
+      default: null,
+    },
     lastLogin: {
       type: Date,
       default: null,

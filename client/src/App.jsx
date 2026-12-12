@@ -103,6 +103,15 @@ const OwnerOrHRRoute = ({ children }) => {
   return children;
 };
 
+const FeatureRoute = ({ featureKey, fallback = '/admin/dashboard', children }) => {
+  const { features, isLoading } = useAuth();
+  if (isLoading) return null;
+  if (features && features[featureKey] === false) {
+    return <Navigate to={fallback} replace />;
+  }
+  return children;
+};
+
 const RootRedirect = () => {
   const { user, isAuthenticated, isLoading, isPlatformSuperAdmin } = useAuth();
 
@@ -155,8 +164,22 @@ function App() {
                 <Route path="dashboard" element={<EmployeeDashboard />} />
                 <Route path="attendance" element={<MyAttendance />} />
                 <Route path="breaks" element={<MyBreaks />} />
-                <Route path="leaves" element={<EmployeeLeaves />} />
-                <Route path="payslips" element={<MyPayslips />} />
+                <Route
+                  path="leaves"
+                  element={
+                    <FeatureRoute featureKey="leaveManagement" fallback="/employee/dashboard">
+                      <EmployeeLeaves />
+                    </FeatureRoute>
+                  }
+                />
+                <Route
+                  path="payslips"
+                  element={
+                    <FeatureRoute featureKey="payroll" fallback="/employee/dashboard">
+                      <MyPayslips />
+                    </FeatureRoute>
+                  }
+                />
                 <Route path="profile" element={<Profile />} />
               </Route>
 
@@ -176,13 +199,29 @@ function App() {
                 <Route path="roster" element={<ShiftRoster />} />
                 <Route path="locations" element={<Locations />} />
                 <Route path="attendance" element={<AttendanceLive />} />
-                <Route path="leaves" element={<LeaveApprovals />} />
-                <Route path="biometrics" element={<BiometricDevices />} />
+                <Route
+                  path="leaves"
+                  element={
+                    <FeatureRoute featureKey="leaveManagement">
+                      <LeaveApprovals />
+                    </FeatureRoute>
+                  }
+                />
+                <Route
+                  path="biometrics"
+                  element={
+                    <FeatureRoute featureKey="biometricSync">
+                      <BiometricDevices />
+                    </FeatureRoute>
+                  }
+                />
                 <Route
                   path="payroll"
                   element={
                     <OwnerOrHRRoute>
-                      <PayrollManagement />
+                      <FeatureRoute featureKey="payroll">
+                        <PayrollManagement />
+                      </FeatureRoute>
                     </OwnerOrHRRoute>
                   }
                 />
@@ -202,7 +241,14 @@ function App() {
                     </OwnerOrHRRoute>
                   }
                 />
-                <Route path="reports" element={<Reports />} />
+                <Route
+                  path="reports"
+                  element={
+                    <FeatureRoute featureKey="customReports">
+                      <Reports />
+                    </FeatureRoute>
+                  }
+                />
                 <Route
                   path="company-settings"
                   element={

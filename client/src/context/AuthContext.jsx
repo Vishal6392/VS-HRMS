@@ -89,12 +89,19 @@ export const AuthProvider = ({ children }) => {
     initAuth();
   }, [applySessionPayload, clearSessionState]);
 
-  const login = async (identifierOrEmail, password, companyCode = '', rememberMe = false) => {
+  const login = async (
+    identifierOrEmail,
+    password,
+    companyCode = '',
+    rememberMe = false,
+    sessionAction = ''
+  ) => {
     const res = await api.post('/auth/login', {
       email: identifierOrEmail,
       identifier: identifierOrEmail,
       password,
       rememberMe: Boolean(rememberMe),
+      ...(sessionAction ? { sessionAction } : {}),
       ...(companyCode ? { companyCode } : {}),
     });
     if (res.data.success) {

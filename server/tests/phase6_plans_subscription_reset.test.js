@@ -39,7 +39,12 @@ const apiCall = async (reqPath, { method = 'GET', body, token } = {}) => {
 const loginAndCompleteFirstChange = async (identifier, password, nextPassword, companyCode) => {
   const loginRes = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier, password, ...(companyCode ? { companyCode } : {}) },
+    body: {
+      identifier,
+      password,
+      sessionAction: 'TAKEOVER',
+      ...(companyCode ? { companyCode } : {}),
+    },
   });
   assert.equal(loginRes.status, 200, `Login failed for ${identifier}: ${JSON.stringify(loginRes.data)}`);
   let token = loginRes.data.token;
@@ -247,7 +252,77 @@ test('Enterprise SuperAdmin: Plan Catalog, Subscription Auto-Expiry, and Owner P
 
   const renewedLogin = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier: 'owner@start1.test', password: 'OwnerNewStrong#2027!', companyCode: 'START1' },
+    body: {
+      identifier: 'owner@start1.test',
+      password: 'OwnerNewStrong#2027!',
+      companyCode: 'START1',
+      sessionAction: 'TAKEOVER',
+    },
   });
   assert.equal(renewedLogin.status, 200);
+
+  // 7. Single-Session SuperAdmin + 2-Option Active Session Prompt (KEEP_BOTH vs TAKEOVER) for Clients/Employees
+  const saSession1 = await apiCall('/auth/login', {
+    method: 'POST',
+    body: { identifier: process.env.SUPERADMIN_EMAIL, password: process.env.SUPERADMIN_PASSWORD },
+  });
+  assert.equal(saSession1.status, 200);
+  const saSession2 = await apiCall('/auth/login', {
+    method: 'POST',
+    body: { identifier: process.env.SUPERADMIN_EMAIL, password: process.env.SUPERADMIN_PASSWORD },
+  });
+  assert.equal(saSession2.status, 200);
+
+  const saOldBlocked = await apiCall('/superadmin/overview', { token: saSession1.data.token });
+  assert.equal(saOldBlocked.status, 401);
+  assert.equal(saOldBlocked.data.code, 'SESSION_TAKEN_OVER');
+
+  const saNewOk = await apiCall('/superadmin/overview', { token: saSession2.data.token });
+  assert.equal(saNewOk.status, 200);
+
+  // Employee already has active session from step 3 -> next login triggers 409 ACTIVE_SESSION_EXISTS
+  const empConflict = await apiCall('/auth/login', {
+    method: 'POST',
+    body: { identifier: 'emp@start1.test', password: 'EmpStrong#2026!', companyCode: 'START1' },
+  });
+  assert.equal(empConflict.status, 409);
+  assert.equal(empConflict.data.code, 'ACTIVE_SESSION_EXISTS');
+  assert.ok(empConflict.data.activeSessionsCount >= 1);
+
+  // Option 1: KEEP_BOTH allows both devices
+  const empKeepBoth = await apiCall('/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'emp@start1.test',
+      password: 'EmpStrong#2026!',
+      companyCode: 'START1',
+      sessionAction: 'KEEP_BOTH',
+    },
+  });
+  assert.equal(empKeepBoth.status, 200);
+  const empMe1 = await apiCall('/auth/me', { token: empAuth.token });
+  const empMe2 = await apiCall('/auth/me', { token: empKeepBoth.data.token });
+  assert.equal(empMe1.status, 200);
+  assert.equal(empMe2.status, 200);
+
+  // Option 2: TAKEOVER logs out prior devices immediately
+  const empTakeover = await apiCall('/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'emp@start1.test',
+      password: 'EmpStrong#2026!',
+      companyCode: 'START1',
+      sessionAction: 'TAKEOVER',
+    },
+  });
+  assert.equal(empTakeover.status, 200);
+
+  const kicked1 = await apiCall('/auth/me', { token: empAuth.token });
+  const kicked2 = await apiCall('/auth/me', { token: empKeepBoth.data.token });
+  assert.equal(kicked1.status, 401);
+  assert.equal(kicked1.data.code, 'SESSION_TAKEN_OVER');
+  assert.equal(kicked2.status, 401);
+
+  const active3 = await apiCall('/auth/me', { token: empTakeover.data.token });
+  assert.equal(active3.status, 200);
 });

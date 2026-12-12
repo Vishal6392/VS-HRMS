@@ -128,7 +128,35 @@ export const formatUserResponse = (user, { tenant = null, impersonation = null }
 };
 
 export const generateAccessToken = (userId, extraClaims = {}, expiresIn = ACCESS_TOKEN_TTL) => {
-  return jwt.sign({ id: userId, ...extraClaims }, getJwtSecret(), { expiresIn });
+  return jwt.sign(
+    { id: userId, sidIssuedAt: Date.now(), ...extraClaims },
+    getJwtSecret(),
+    { expiresIn }
+  );
+};
+
+const summarizeUserAgent = (ua = '') => {
+  const s = String(ua || '');
+  if (!s) return 'Unknown Device';
+  const browser = s.includes('Edg')
+    ? 'Edge'
+    : s.includes('Chrome')
+    ? 'Chrome'
+    : s.includes('Firefox')
+    ? 'Firefox'
+    : s.includes('Safari')
+    ? 'Safari'
+    : 'Browser';
+  const os = s.includes('Windows')
+    ? 'Windows'
+    : s.includes('Android')
+    ? 'Android'
+    : s.includes('iPhone') || s.includes('iPad')
+    ? 'iOS'
+    : s.includes('Mac')
+    ? 'macOS'
+    : 'Device';
+  return `${browser} on ${os}`;
 };
 
 /**
@@ -244,7 +272,14 @@ const issueRefreshToken = async (userId, req, rememberMe = false) => {
 
 export const login = async (req, res) => {
   try {
-    const { email, password, identifier, companyCode, rememberMe = false } = req.body;
+    const {
+      email,
+      password,
+      identifier,
+      companyCode,
+      rememberMe = false,
+      sessionAction = '',
+    } = req.body;
     const loginQuery = (identifier || email || '').trim();
 
     if (!loginQuery || !password) {
@@ -316,13 +351,58 @@ export const login = async (req, res) => {
       }
     }
 
+    const nowMs = Date.now();
+    const isSuper = isUserSuperAdmin(user);
+
+    if (isSuper) {
+      // Platform SuperAdmin is strictly single-session: auto-revoke prior sessions
+      await RefreshToken.updateMany(
+        { user: user._id, revokedAt: null },
+        { $set: { revokedAt: new Date(nowMs) } }
+      );
+      user.sessionInvalidatedBefore = new Date(nowMs - 1);
+    } else {
+      const normalizedAction = String(sessionAction || '').toUpperCase().trim();
+      if (normalizedAction !== 'KEEP_BOTH' && normalizedAction !== 'TAKEOVER') {
+        const activeSessions = await RefreshToken.find({
+          user: user._id,
+          revokedAt: null,
+          expiresAt: { $gt: new Date(nowMs) },
+        })
+          .select('createdByIp userAgent createdAt')
+          .sort({ createdAt: -1 })
+          .limit(5)
+          .lean();
+
+        if (activeSessions.length > 0) {
+          return res.status(409).json({
+            success: false,
+            code: 'ACTIVE_SESSION_EXISTS',
+            message: 'This account is already logged in on another device.',
+            activeSessionsCount: activeSessions.length,
+            activeSessions: activeSessions.map((s) => ({
+              ip: s.createdByIp || 'Unknown IP',
+              device: summarizeUserAgent(s.userAgent),
+              startedAt: s.createdAt,
+            })),
+          });
+        }
+      } else if (normalizedAction === 'TAKEOVER') {
+        await RefreshToken.updateMany(
+          { user: user._id, revokedAt: null },
+          { $set: { revokedAt: new Date(nowMs) } }
+        );
+        user.sessionInvalidatedBefore = new Date(nowMs - 1);
+      }
+    }
+
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
-    user.lastLogin = new Date();
+    user.lastLogin = new Date(nowMs);
     await user.save();
 
-    const allowRemember = Boolean(rememberMe) && !isUserSuperAdmin(user);
-    const token = generateAccessToken(user._id);
+    const allowRemember = Boolean(rememberMe) && !isSuper;
+    const token = generateAccessToken(user._id, { sidIssuedAt: nowMs });
     const { rawToken: refreshToken } = await issueRefreshToken(user._id, req, allowRemember);
     res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions(true, allowRemember));
 

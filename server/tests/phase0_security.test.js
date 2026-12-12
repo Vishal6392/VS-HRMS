@@ -180,7 +180,12 @@ test('2. Health check rebrand & Helmet security headers active', async () => {
 test('3. Forced password change, weak password block, refresh rotation & reuse revocation', async () => {
   const adminRes = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier: OWNER_EMAIL, password: OWNER_PASSWORD, companyCode: 'PH0SEC' },
+    body: {
+      identifier: OWNER_EMAIL,
+      password: OWNER_PASSWORD,
+      companyCode: 'PH0SEC',
+      sessionAction: 'TAKEOVER',
+    },
   });
   assert.equal(adminRes.status, 200);
   assert.ok(adminRes.data.token);
@@ -266,7 +271,11 @@ test('3. Forced password change, weak password block, refresh rotation & reuse r
   const freshLoginRaw = await fetch(`${baseUrl}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier: 'ravi@gridnest.test', password: 'RaviStrong#2026' }),
+    body: JSON.stringify({
+      identifier: 'ravi@gridnest.test',
+      password: 'RaviStrong#2026',
+      sessionAction: 'TAKEOVER',
+    }),
   });
   const refreshCookieA = extractCookie(freshLoginRaw, 'gridnest_refresh_token');
 
@@ -375,7 +384,7 @@ test('4. Login lockout after 5 wrong passwords & OTP + single-use resetToken for
   // New password unlocks and logs in cleanly
   const loginAfterReset = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier: 'GN101', password: 'RaviReset#2027' },
+    body: { identifier: 'GN101', password: 'RaviReset#2027', sessionAction: 'TAKEOVER' },
   });
   assert.equal(loginAfterReset.status, 200);
 });
@@ -383,7 +392,12 @@ test('4. Login lockout after 5 wrong passwords & OTP + single-use resetToken for
 test('5. RBAC, IDOR checks, regex search escaping & central Month Lock enforcement', async () => {
   const adminRes = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier: OWNER_EMAIL, password: OWNER_PASSWORD, companyCode: 'PH0SEC' },
+    body: {
+      identifier: OWNER_EMAIL,
+      password: OWNER_PASSWORD,
+      companyCode: 'PH0SEC',
+      sessionAction: 'TAKEOVER',
+    },
   });
   const adminToken = adminRes.data.token;
 
@@ -409,7 +423,7 @@ test('5. RBAC, IDOR checks, regex search escaping & central Month Lock enforceme
 
   const raviLogin = await apiCall('/auth/login', {
     method: 'POST',
-    body: { identifier: 'GN101', password: 'RaviReset#2027' },
+    body: { identifier: 'GN101', password: 'RaviReset#2027', sessionAction: 'TAKEOVER' },
   });
   const raviToken = raviLogin.data.token;
   const raviId = raviLogin.data.user.employee._id;

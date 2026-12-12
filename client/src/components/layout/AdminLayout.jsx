@@ -72,7 +72,9 @@ export const AdminLayout = () => {
     ...(features?.leaveManagement !== false
       ? [{ label: t('leaveApprovals'), to: '/admin/leaves', icon: ClipboardCheck }]
       : []),
-    { label: t('biometricDevices'), to: '/admin/biometrics', icon: Fingerprint },
+    ...(features?.biometricSync
+      ? [{ label: t('biometricDevices'), to: '/admin/biometrics', icon: Fingerprint }]
+      : []),
     ...(isOwnerOrHR && features?.payroll
       ? [{ label: t('payrollMenu'), to: '/admin/payroll', icon: IndianRupee }]
       : []),

@@ -4,6 +4,7 @@ import {
   requireTenantContext,
   requireTenantAdmin,
   requireCompanyOwnerOrHR,
+  requireFeature,
 } from '../middleware/tenantScope.js';
 import {
   getDevices,
@@ -21,7 +22,7 @@ const router = express.Router();
 router.post('/push/:deviceKey', handleSignedWebhookPush);
 
 // Authenticated Tenant Admin endpoints
-router.use(protect, requireTenantContext, requireTenantAdmin);
+router.use(protect, requireTenantContext, requireTenantAdmin, requireFeature('biometricSync', 'Biometric Devices'));
 
 router.get('/devices', getDevices);
 router.post('/devices', requireCompanyOwnerOrHR, createDevice);
