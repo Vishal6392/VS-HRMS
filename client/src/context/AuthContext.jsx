@@ -7,6 +7,9 @@ import api, {
 
 const AuthContext = createContext(null);
 
+const SESSION_ACTIVE_KEY = 'gridnest_session_active';
+const REMEMBER_ME_KEY = 'gridnest_remember_me';
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [tenant, setTenant] = useState(null);
@@ -30,6 +33,10 @@ export const AuthProvider = ({ children }) => {
     setBranding(null);
     setFeatures(null);
     setImpersonation(null);
+    try {
+      sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+      localStorage.removeItem(REMEMBER_ME_KEY);
+    } catch {}
     clearLegacyStorage();
   }, []);
 
@@ -48,9 +55,31 @@ export const AuthProvider = ({ children }) => {
         return;
       }
 
+      // Only restore session on page reload within the same tab, or if Remember Me was explicitly checked.
+      let hasTabSession = false;
+      let hasRememberMe = false;
+      try {
+        hasTabSession = sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1';
+        hasRememberMe = localStorage.getItem(REMEMBER_ME_KEY) === '1';
+      } catch {}
+
+      if (!hasTabSession && !hasRememberMe) {
+        clearSessionState();
+        setIsLoading(false);
+        return;
+      }
+
       const session = await refreshSessionToken();
       if (session?.user) {
-        applySessionPayload(session);
+        // Never persist Platform SuperAdmin across closed browser/tabs
+        if (session.user.isPlatformSuperAdmin && !hasTabSession) {
+          clearSessionState();
+        } else {
+          try {
+            sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
+          } catch {}
+          applySessionPayload(session);
+        }
       } else {
         clearSessionState();
       }
@@ -60,16 +89,25 @@ export const AuthProvider = ({ children }) => {
     initAuth();
   }, [applySessionPayload, clearSessionState]);
 
-  const login = async (identifierOrEmail, password, companyCode = '') => {
+  const login = async (identifierOrEmail, password, companyCode = '', rememberMe = false) => {
     const res = await api.post('/auth/login', {
       email: identifierOrEmail,
       identifier: identifierOrEmail,
       password,
+      rememberMe: Boolean(rememberMe),
       ...(companyCode ? { companyCode } : {}),
     });
     if (res.data.success) {
       setAccessToken(res.data.token);
       applySessionPayload(res.data);
+      try {
+        sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
+        if (rememberMe && !res.data.user?.isPlatformSuperAdmin) {
+          localStorage.setItem(REMEMBER_ME_KEY, '1');
+        } else {
+          localStorage.removeItem(REMEMBER_ME_KEY);
+        }
+      } catch {}
       clearLegacyStorage();
       return { success: true, user: res.data.user, tenant: res.data.tenant };
     }

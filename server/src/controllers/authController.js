@@ -25,6 +25,7 @@ import {
 export const REFRESH_COOKIE_NAME = 'gridnest_refresh_token';
 const ACCESS_TOKEN_TTL = process.env.ACCESS_TOKEN_EXPIRES_IN || '15m';
 const REFRESH_TOKEN_DAYS = Number(process.env.REFRESH_TOKEN_DAYS || 7);
+const SESSION_ONLY_HOURS = Number(process.env.SESSION_ONLY_HOURS || 12);
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -205,26 +206,30 @@ const loadTenantPayloadForUser = async (user, prefetchedTenant = null) => {
   return { tenant, branding, features };
 };
 
-const getRefreshCookieOptions = (includeMaxAge = true) => {
+const getRefreshCookieOptions = (includeMaxAge = true, rememberMe = false) => {
   const opts = {
     httpOnly: true,
     sameSite: 'lax',
     secure: isProduction(),
     path: '/api/auth',
   };
-  if (includeMaxAge) {
+  // Only persist cookie on disk if user explicitly opted into Remember Me; otherwise use a browser-session cookie
+  if (includeMaxAge && rememberMe) {
     opts.maxAge = REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000;
   }
   return opts;
 };
 
-const issueRefreshToken = async (userId, req) => {
+const issueRefreshToken = async (userId, req, rememberMe = false) => {
   const jti = crypto.randomBytes(24).toString('hex');
-  const rawToken = jwt.sign({ id: userId, jti }, getRefreshTokenSecret(), {
-    expiresIn: `${REFRESH_TOKEN_DAYS}d`,
+  const ttlMs = rememberMe
+    ? REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000
+    : SESSION_ONLY_HOURS * 60 * 60 * 1000;
+  const rawToken = jwt.sign({ id: userId, jti, rm: Boolean(rememberMe) }, getRefreshTokenSecret(), {
+    expiresIn: rememberMe ? `${REFRESH_TOKEN_DAYS}d` : `${SESSION_ONLY_HOURS}h`,
   });
   const tokenHash = sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + ttlMs);
 
   await RefreshToken.create({
     user: userId,
@@ -239,7 +244,7 @@ const issueRefreshToken = async (userId, req) => {
 
 export const login = async (req, res) => {
   try {
-    const { email, password, identifier, companyCode } = req.body;
+    const { email, password, identifier, companyCode, rememberMe = false } = req.body;
     const loginQuery = (identifier || email || '').trim();
 
     if (!loginQuery || !password) {
@@ -316,9 +321,10 @@ export const login = async (req, res) => {
     user.lastLogin = new Date();
     await user.save();
 
+    const allowRemember = Boolean(rememberMe) && !isUserSuperAdmin(user);
     const token = generateAccessToken(user._id);
-    const { rawToken: refreshToken } = await issueRefreshToken(user._id, req);
-    res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
+    const { rawToken: refreshToken } = await issueRefreshToken(user._id, req, allowRemember);
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions(true, allowRemember));
 
     if (user.role === 'admin') {
       await logAudit({
@@ -422,14 +428,19 @@ export const refreshAccessToken = async (req, res) => {
       }
     }
 
-    // Rotate refresh token
-    const { rawToken: nextRefresh, tokenHash: nextHash } = await issueRefreshToken(user._id, req);
+    // Rotate refresh token preserving session-only vs remember-me mode
+    const allowRemember = Boolean(decoded.rm) && !isUserSuperAdmin(user);
+    const { rawToken: nextRefresh, tokenHash: nextHash } = await issueRefreshToken(
+      user._id,
+      req,
+      allowRemember
+    );
     stored.revokedAt = new Date();
     stored.replacedByTokenHash = nextHash;
     await stored.save();
 
     const accessToken = generateAccessToken(user._id);
-    res.cookie(REFRESH_COOKIE_NAME, nextRefresh, getRefreshCookieOptions());
+    res.cookie(REFRESH_COOKIE_NAME, nextRefresh, getRefreshCookieOptions(true, allowRemember));
 
     res.json({
       success: true,

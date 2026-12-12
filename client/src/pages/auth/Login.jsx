@@ -32,6 +32,7 @@ export const Login = () => {
   const [companyPreviewName, setCompanyPreviewName] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -92,7 +93,7 @@ export const Login = () => {
     setErrorMessage(null);
 
     try {
-      const res = await login(identifier, password, companyCode.trim());
+      const res = await login(identifier, password, companyCode.trim(), rememberMe);
       if (res.success) {
         if (res.user.mustChangePassword) {
           navigate('/change-password');
@@ -364,6 +365,16 @@ export const Login = () => {
                 </button>
               </div>
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-brand-600 accent-brand-600"
+              />
+              <span>Keep me signed in on this device</span>
+            </label>
 
             <Button
               type="submit"
