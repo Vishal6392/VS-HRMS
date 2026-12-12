@@ -50,7 +50,7 @@ export const serializeTenantSummary = (tenant) => {
   };
 };
 
-export const serializeBrandingSummary = (branding) => {
+export const serializeBrandingSummary = (branding, features = null) => {
   if (!branding) {
     return {
       appName: 'GridNest HRMS',
@@ -62,6 +62,7 @@ export const serializeBrandingSummary = (branding) => {
       showPoweredByGridNest: true,
     };
   }
+  const whiteLabelAllowed = features ? features.allowWhiteLabel === true : true;
   return {
     appName: branding.appName,
     logoUrl: branding.logoUrl || '',
@@ -69,7 +70,7 @@ export const serializeBrandingSummary = (branding) => {
     accentColor: branding.accentColor || '#0F172A',
     loginTagline: branding.loginTagline || '',
     emailHeaderText: branding.emailHeaderText || '',
-    showPoweredByGridNest: branding.showPoweredByGridNest !== false,
+    showPoweredByGridNest: !whiteLabelAllowed ? true : branding.showPoweredByGridNest !== false,
   };
 };
 
@@ -86,6 +87,7 @@ export const serializeFeaturesSummary = (features) => {
     locationQrPunch: features.locationQrPunch !== false,
     bilingualUi: features.bilingualUi !== false,
     customReports: features.customReports !== false,
+    allowWhiteLabel: features.allowWhiteLabel === true,
   };
 };
 
@@ -434,7 +436,7 @@ export const login = async (req, res) => {
       token,
       user: formatUserResponse(user, { tenant }),
       tenant: serializeTenantSummary(tenant),
-      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      branding: tenant ? serializeBrandingSummary(branding, features) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
       subscriptionWarning,
       impersonation: null,
@@ -544,7 +546,7 @@ export const refreshAccessToken = async (req, res) => {
       token: accessToken,
       user: formatUserResponse(user, { tenant }),
       tenant: serializeTenantSummary(tenant),
-      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      branding: tenant ? serializeBrandingSummary(branding, features) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
       subscriptionWarning,
       impersonation: null,
@@ -823,7 +825,7 @@ export const getMe = async (req, res) => {
       success: true,
       user: formatUserResponse(user, { tenant, impersonation: req.impersonation }),
       tenant: serializeTenantSummary(tenant),
-      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      branding: tenant ? serializeBrandingSummary(branding, features) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
       subscriptionWarning,
       impersonation: req.impersonation || null,
@@ -947,7 +949,7 @@ export const changePassword = async (req, res) => {
       token: accessToken,
       user: formatUserResponse(user, { tenant }),
       tenant: serializeTenantSummary(tenant),
-      branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
+      branding: tenant ? serializeBrandingSummary(branding, features) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
     });
   } catch (error) {

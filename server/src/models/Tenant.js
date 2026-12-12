@@ -44,6 +44,14 @@ const tenantSchema = new mongoose.Schema(
       maxLocations: { type: Number, default: 3, min: 1 },
       whatsappMonthlyQuota: { type: Number, default: 0, min: 0 },
     },
+    customFeatureOverrides: {
+      type: [String],
+      default: [],
+    },
+    customLimitOverrides: {
+      type: [String],
+      default: [],
+    },
     timezone: {
       type: String,
       default: 'Asia/Kolkata',

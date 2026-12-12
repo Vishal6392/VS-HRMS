@@ -26,6 +26,7 @@ import {
   formatTime,
   formatDecimalHours,
   formatMinutesToDuration,
+  getGoogleMapsUrl,
 } from '../../utils/formatters';
 
 export const AttendanceLive = () => {
@@ -417,6 +418,33 @@ export const AttendanceLive = () => {
 
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {(() => {
+                          const gpsEvent = [...(rec.events || [])]
+                            .reverse()
+                            .find(
+                              (e) =>
+                                e.latitude !== undefined &&
+                                e.longitude !== undefined &&
+                                e.latitude !== null &&
+                                e.longitude !== null &&
+                                !Number.isNaN(Number(e.latitude)) &&
+                                !Number.isNaN(Number(e.longitude))
+                            );
+                          if (!gpsEvent) return null;
+                          return (
+                            <a
+                              href={getGoogleMapsUrl(gpsEvent.latitude, gpsEvent.longitude)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition-colors"
+                              title={`View last punch location (${gpsEvent.matchedLocationName || 'GPS'}: ${Number(gpsEvent.latitude).toFixed(4)}, ${Number(gpsEvent.longitude).toFixed(4)})`}
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              Map
+                            </a>
+                          );
+                        })()}
+
                         <button
                           type="button"
                           onClick={() => setSelectedRecord(rec)}

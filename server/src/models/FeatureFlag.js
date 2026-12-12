@@ -18,6 +18,7 @@ const featureFlagSchema = new mongoose.Schema(
     locationQrPunch: { type: Boolean, default: false },
     bilingualUi: { type: Boolean, default: true },
     customReports: { type: Boolean, default: false },
+    allowWhiteLabel: { type: Boolean, default: false },
     extraNotes: { type: String, default: '', trim: true },
   },
   { timestamps: true }

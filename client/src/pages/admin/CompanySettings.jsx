@@ -75,7 +75,12 @@ export const CompanySettings = () => {
       if (res.data.success) {
         setAlert({ type: 'success', message: res.data.message });
         setTenant(res.data.tenant);
+        setFeatures(res.data.features);
         setUsage(res.data.usage);
+        setForm((prev) => ({
+          ...prev,
+          showPoweredByGridNest: res.data.branding?.showPoweredByGridNest !== false,
+        }));
         updateTenantSession({
           tenant: res.data.tenant,
           branding: res.data.branding,
@@ -93,7 +98,7 @@ export const CompanySettings = () => {
     return <div className="p-8 text-center text-sm text-slate-500">Loading company settings...</div>;
   }
 
-  const isStarterPlan = tenant?.planCode === 'STARTER';
+  const whiteLabelLocked = !features?.allowWhiteLabel;
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -235,19 +240,19 @@ export const CompanySettings = () => {
           <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
             <div>
               <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                {isStarterPlan && <Lock className="w-3.5 h-3.5 text-amber-600" />}
+                {whiteLabelLocked && <Lock className="w-3.5 h-3.5 text-amber-600" />}
                 Show "Powered by GridNest HRMS" Badge
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {isStarterPlan
-                  ? 'Required on STARTER plan. Upgrade to Growth or Pro to fully white-label.'
-                  : 'Optional branding attribution on login and navigation footer.'}
+                {whiteLabelLocked
+                  ? `Required on your current ${tenant?.planCode || 'plan'} configuration. Contact Platform Super Admin to enable White-Label.`
+                  : 'Optional branding attribution on login, emails, and navigation footer.'}
               </p>
             </div>
             <input
               type="checkbox"
-              disabled={isStarterPlan}
-              checked={isStarterPlan ? true : Boolean(form.showPoweredByGridNest)}
+              disabled={whiteLabelLocked}
+              checked={whiteLabelLocked ? true : Boolean(form.showPoweredByGridNest)}
               onChange={(e) => setForm({ ...form, showPoweredByGridNest: e.target.checked })}
               className="w-4 h-4 accent-brand-600"
             />

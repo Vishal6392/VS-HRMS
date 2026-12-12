@@ -271,3 +271,124 @@ test('Phase 7 Improvements: 10PM Digest, 7-Day Expiry Warning, CSV Import/Export
   }).lean();
   assert.ok(digestEmail, 'Expected 10PM scheduled daily owner summary email');
 });
+
+test('White-label Plan Sync & Per-Tenant Quota/Module Overrides', async () => {
+  const saLogin = await apiCall('/auth/login', {
+    method: 'POST',
+    body: { identifier: process.env.SUPERADMIN_EMAIL, password: process.env.SUPERADMIN_PASSWORD },
+  });
+  assert.equal(saLogin.status, 200);
+  const saToken = saLogin.data.token;
+
+  // 1. Provision PRO tenant (allowWhiteLabel=true by default) & hide Powered by GridNest
+  const proRes = await apiCall('/superadmin/tenants', {
+    method: 'POST',
+    token: saToken,
+    body: {
+      name: 'Nova Pro Corp',
+      companyCode: 'NOVAPRO',
+      planCode: 'PRO',
+      ownerName: 'Riya Owner',
+      ownerEmail: 'riya@novapro.test',
+      ownerPassword: 'TempOwner#1234',
+    },
+  });
+  assert.equal(proRes.status, 201);
+  const proTenantId = proRes.data.data._id;
+
+  const riyaAuth = await loginAndCompleteFirstChange(
+    'riya@novapro.test',
+    'TempOwner#1234',
+    'RiyaStrong#2026!',
+    'NOVAPRO'
+  );
+
+  const hideOk = await apiCall('/tenant/settings', {
+    method: 'PUT',
+    token: riyaAuth.token,
+    body: { showPoweredByGridNest: false },
+  });
+  assert.equal(hideOk.status, 200);
+  assert.equal(hideOk.data.branding.showPoweredByGridNest, false);
+
+  // 2. SuperAdmin unticks allowWhiteLabel on PRO plan -> auto-syncs & forces badge visible
+  const proPlanUpd = await apiCall('/superadmin/plans/PRO', {
+    method: 'PUT',
+    token: saToken,
+    body: { features: { allowWhiteLabel: false } },
+  });
+  assert.equal(proPlanUpd.status, 200);
+
+  const riyaSettingsAfterSync = await apiCall('/tenant/settings', { token: riyaAuth.token });
+  assert.equal(riyaSettingsAfterSync.status, 200);
+  assert.equal(riyaSettingsAfterSync.data.features.allowWhiteLabel, false);
+  assert.equal(riyaSettingsAfterSync.data.branding.showPoweredByGridNest, true);
+
+  const hideBlocked = await apiCall('/tenant/settings', {
+    method: 'PUT',
+    token: riyaAuth.token,
+    body: { showPoweredByGridNest: false },
+  });
+  assert.equal(hideBlocked.status, 403);
+  assert.equal(hideBlocked.data.code, 'PLAN_UPGRADE_REQUIRED');
+
+  // 3. Provision STARTER tenant, grant +1 employee quota & Pro add-on modules via overrides
+  const stRes = await apiCall('/superadmin/tenants', {
+    method: 'POST',
+    token: saToken,
+    body: {
+      name: 'Kiran Foods',
+      companyCode: 'KIRAN1',
+      planCode: 'STARTER',
+      ownerName: 'Kiran Owner',
+      ownerEmail: 'kiran@kiran1.test',
+      ownerPassword: 'TempOwner#1234',
+    },
+  });
+  assert.equal(stRes.status, 201);
+  const stTenantId = stRes.data.data._id;
+
+  const overrideRes = await apiCall(`/superadmin/tenants/${stTenantId}/features`, {
+    method: 'PATCH',
+    token: saToken,
+    body: {
+      limits: { maxEmployees: 26 },
+      biometricSync: true,
+      allowWhiteLabel: true,
+    },
+  });
+  assert.equal(overrideRes.status, 200);
+  assert.equal(overrideRes.data.data.limits.maxEmployees, 26);
+  assert.equal(overrideRes.data.data.features.biometricSync, true);
+  assert.equal(overrideRes.data.data.features.allowWhiteLabel, true);
+
+  // Syncing STARTER plan updates non-overridden modules while keeping custom quota/add-ons
+  const starterPlanUpd = await apiCall('/superadmin/plans/STARTER', {
+    method: 'PUT',
+    token: saToken,
+    body: { features: { locationQrPunch: true } },
+  });
+  assert.equal(starterPlanUpd.status, 200);
+
+  const kiranAuth = await loginAndCompleteFirstChange(
+    'kiran@kiran1.test',
+    'TempOwner#1234',
+    'KiranStrong#2026!',
+    'KIRAN1'
+  );
+  const kiranSettings = await apiCall('/tenant/settings', { token: kiranAuth.token });
+  assert.equal(kiranSettings.data.tenant.limits.maxEmployees, 26);
+  assert.equal(kiranSettings.data.features.biometricSync, true);
+  assert.equal(kiranSettings.data.features.locationQrPunch, true);
+
+  // Resetting overrides restores STARTER plan defaults cleanly
+  const resetRes = await apiCall(`/superadmin/tenants/${stTenantId}/features`, {
+    method: 'PATCH',
+    token: saToken,
+    body: { resetToPlanDefaults: true },
+  });
+  assert.equal(resetRes.status, 200);
+  assert.equal(resetRes.data.data.limits.maxEmployees, 25);
+  assert.equal(resetRes.data.data.features.biometricSync, false);
+  assert.equal(resetRes.data.data.features.allowWhiteLabel, false);
+});

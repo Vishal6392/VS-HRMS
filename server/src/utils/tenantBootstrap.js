@@ -233,6 +233,11 @@ export const resolvePlanLimits = (planCode = 'STARTER', customLimits = {}) => {
 export const ensureTenantSidecars = async (tenant, brandingInput = {}, featuresInput = {}) => {
   const tenantId = tenant._id || tenant;
   const planCode = tenant.planCode || 'STARTER';
+  const planConfig = await resolvePlanConfig(planCode);
+  const planFeatures = planConfig.features || {};
+  const allowWhiteLabelDefault = Boolean(
+    featuresInput.allowWhiteLabel ?? planFeatures.allowWhiteLabel ?? false
+  );
 
   const branding = await TenantBranding.findOneAndUpdate(
     { tenantId },
@@ -245,8 +250,9 @@ export const ensureTenantSidecars = async (tenant, brandingInput = {}, featuresI
         accentColor: brandingInput.accentColor || '#0F172A',
         loginTagline: brandingInput.loginTagline || 'Attendance & Workforce Management Portal',
         emailHeaderText: brandingInput.emailHeaderText || tenant.name || 'GridNest HRMS',
-        showPoweredByGridNest:
-          planCode === 'STARTER' ? true : brandingInput.showPoweredByGridNest ?? true,
+        showPoweredByGridNest: !allowWhiteLabelDefault
+          ? true
+          : brandingInput.showPoweredByGridNest ?? true,
       },
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
@@ -257,20 +263,33 @@ export const ensureTenantSidecars = async (tenant, brandingInput = {}, featuresI
     {
       $setOnInsert: {
         tenantId,
-        leaveManagement: featuresInput.leaveManagement ?? true,
-        mobilePunch: featuresInput.mobilePunch ?? true,
-        payroll: featuresInput.payroll ?? true,
-        whatsappAlerts: featuresInput.whatsappAlerts ?? false,
-        biometricSync: featuresInput.biometricSync ?? true,
-        selfieVerification: featuresInput.selfieVerification ?? true,
-        geofenceVerification: featuresInput.geofenceVerification ?? true,
-        locationQrPunch: featuresInput.locationQrPunch ?? true,
-        bilingualUi: featuresInput.bilingualUi ?? true,
-        customReports: featuresInput.customReports ?? true,
+        leaveManagement: featuresInput.leaveManagement ?? planFeatures.leaveManagement ?? true,
+        mobilePunch: featuresInput.mobilePunch ?? planFeatures.mobilePunch ?? true,
+        payroll: featuresInput.payroll ?? planFeatures.payroll ?? true,
+        whatsappAlerts: featuresInput.whatsappAlerts ?? planFeatures.whatsappAlerts ?? false,
+        biometricSync: featuresInput.biometricSync ?? planFeatures.biometricSync ?? true,
+        selfieVerification: featuresInput.selfieVerification ?? planFeatures.selfieVerification ?? true,
+        geofenceVerification: featuresInput.geofenceVerification ?? planFeatures.geofenceVerification ?? true,
+        locationQrPunch: featuresInput.locationQrPunch ?? planFeatures.locationQrPunch ?? true,
+        bilingualUi: featuresInput.bilingualUi ?? planFeatures.bilingualUi ?? true,
+        customReports: featuresInput.customReports ?? planFeatures.customReports ?? true,
+        allowWhiteLabel: allowWhiteLabelDefault,
       },
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
+
+  // Backfill legacy FeatureFlag docs created before allowWhiteLabel existed
+  if (features.get('allowWhiteLabel') === undefined) {
+    features.allowWhiteLabel = Boolean(planFeatures.allowWhiteLabel);
+    await features.save();
+  }
+
+  // Enforce white-label lock on branding whenever allowWhiteLabel is disabled
+  if (!features.allowWhiteLabel && branding.showPoweredByGridNest === false) {
+    branding.showPoweredByGridNest = true;
+    await branding.save();
+  }
 
   return { branding, features };
 };

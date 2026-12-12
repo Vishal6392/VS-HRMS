@@ -41,7 +41,19 @@ const FEATURE_KEYS = [
   'locationQrPunch',
   'bilingualUi',
   'customReports',
+  'allowWhiteLabel',
 ];
+
+const LIMIT_KEYS = ['maxEmployees', 'maxLocations', 'whatsappMonthlyQuota'];
+
+const syncTenantOverrideLists = (tenant, featuresDoc, planCfg) => {
+  tenant.customFeatureOverrides = FEATURE_KEYS.filter(
+    (k) => Boolean(featuresDoc[k]) !== Boolean(planCfg?.features?.[k])
+  );
+  tenant.customLimitOverrides = LIMIT_KEYS.filter(
+    (k) => Number(tenant.limits?.[k] ?? 0) !== Number(planCfg?.limits?.[k] ?? 0)
+  );
+};
 
 const revokeTenantRefreshTokens = async (tenantId) => {
   const users = await User.find({ tenantId }).select('_id').lean();
@@ -67,7 +79,7 @@ const hydrateTenantRow = async (tenant) => {
 
   return {
     ...tenant.toObject(),
-    branding: serializeBrandingSummary(branding),
+    branding: serializeBrandingSummary(branding, features),
     features: serializeFeaturesSummary(features),
     usage,
     owner: owner || null,
@@ -306,19 +318,24 @@ export const updateTenant = async (req, res) => {
     if (name !== undefined && String(name).trim()) tenant.name = String(name).trim();
     if (planCode !== undefined) {
       tenant.planCode = planCode;
+      const planCfg = await resolvePlanConfig(planCode);
       if (!limits) {
-        const planCfg = await resolvePlanConfig(planCode);
         tenant.limits = resolvePlanLimits(planCode, planCfg.limits || {});
+        tenant.customLimitOverrides = [];
       }
       if (applyPlanFeatures) {
-        const planCfg = await resolvePlanConfig(planCode);
-        const { features: fDoc } = await ensureTenantSidecars(tenant);
+        const { branding: bDoc, features: fDoc } = await ensureTenantSidecars(tenant);
         for (const key of FEATURE_KEYS) {
           if (planCfg.features?.[key] !== undefined) {
             fDoc[key] = Boolean(planCfg.features[key]);
           }
         }
         await fDoc.save();
+        if (!fDoc.allowWhiteLabel && bDoc.showPoweredByGridNest === false) {
+          bDoc.showPoweredByGridNest = true;
+          await bDoc.save();
+        }
+        tenant.customFeatureOverrides = [];
       }
     }
     if (limits !== undefined) {
@@ -326,6 +343,9 @@ export const updateTenant = async (req, res) => {
         ...tenant.limits?.toObject?.(),
         ...limits,
       });
+      const planCfg = await resolvePlanConfig(tenant.planCode);
+      const { features: fDoc } = await ensureTenantSidecars(tenant);
+      syncTenantOverrideLists(tenant, fDoc, planCfg);
     }
     if (subscription && typeof subscription === 'object') {
       tenant.subscription = tenant.subscription || {};
@@ -361,12 +381,14 @@ export const updateTenant = async (req, res) => {
     }
 
     if (branding && typeof branding === 'object') {
-      const { branding: bDoc } = await ensureTenantSidecars(tenant);
+      const { branding: bDoc, features: fDoc } = await ensureTenantSidecars(tenant);
       if (branding.appName !== undefined) bDoc.appName = String(branding.appName).trim();
       if (branding.primaryColor !== undefined) bDoc.primaryColor = String(branding.primaryColor).trim();
       if (branding.showPoweredByGridNest !== undefined) {
-        bDoc.showPoweredByGridNest =
-          tenant.planCode === 'STARTER' ? true : Boolean(branding.showPoweredByGridNest);
+        bDoc.showPoweredByGridNest = !fDoc.allowWhiteLabel ? true : Boolean(branding.showPoweredByGridNest);
+      }
+      if (!fDoc.allowWhiteLabel) {
+        bDoc.showPoweredByGridNest = true;
       }
       await bDoc.save();
     }
@@ -453,18 +475,56 @@ export const updateTenantFeatures = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Company workspace not found.' });
     }
 
-    const { features } = await ensureTenantSidecars(tenant);
-    const beforeValue = features.toObject();
+    const { branding, features } = await ensureTenantSidecars(tenant);
+    const planCfg = await resolvePlanConfig(tenant.planCode);
+    const beforeValue = {
+      limits: tenant.limits?.toObject?.() || tenant.limits,
+      features: features.toObject(),
+    };
 
-    for (const key of FEATURE_KEYS) {
-      if (req.body[key] !== undefined) {
-        features[key] = Boolean(req.body[key]);
+    const { limits, resetToPlanDefaults = false } = req.body;
+
+    if (resetToPlanDefaults) {
+      tenant.limits = resolvePlanLimits(tenant.planCode, planCfg.limits || {});
+      for (const key of FEATURE_KEYS) {
+        if (planCfg.features?.[key] !== undefined) {
+          features[key] = Boolean(planCfg.features[key]);
+        }
       }
+      tenant.customFeatureOverrides = [];
+      tenant.customLimitOverrides = [];
+    } else {
+      for (const key of FEATURE_KEYS) {
+        if (req.body[key] !== undefined) {
+          features[key] = Boolean(req.body[key]);
+        }
+      }
+      if (limits && typeof limits === 'object') {
+        const nextLimits = { ...(tenant.limits?.toObject?.() || tenant.limits || {}) };
+        if (limits.maxEmployees !== undefined) {
+          nextLimits.maxEmployees = Math.max(1, Number(limits.maxEmployees) || 1);
+        }
+        if (limits.maxLocations !== undefined) {
+          nextLimits.maxLocations = Math.max(1, Number(limits.maxLocations) || 1);
+        }
+        if (limits.whatsappMonthlyQuota !== undefined) {
+          nextLimits.whatsappMonthlyQuota = Math.max(0, Number(limits.whatsappMonthlyQuota) || 0);
+        }
+        tenant.limits = resolvePlanLimits(tenant.planCode, nextLimits);
+      }
+      if (req.body.extraNotes !== undefined) {
+        features.extraNotes = String(req.body.extraNotes || '');
+      }
+      syncTenantOverrideLists(tenant, features, planCfg);
     }
-    if (req.body.extraNotes !== undefined) {
-      features.extraNotes = String(req.body.extraNotes || '');
-    }
+
     await features.save();
+    await tenant.save();
+
+    if (!features.allowWhiteLabel && branding.showPoweredByGridNest === false) {
+      branding.showPoweredByGridNest = true;
+      await branding.save();
+    }
 
     await logAudit({
       req,
@@ -473,15 +533,22 @@ export const updateTenantFeatures = async (req, res) => {
       targetModel: 'FeatureFlag',
       targetId: features._id,
       targetIdentifier: `${tenant.name} (${tenant.companyCode})`,
-      details: `Updated feature flags for ${tenant.name}`,
+      details: resetToPlanDefaults
+        ? `Reset feature flags and quotas to ${tenant.planCode} plan defaults for ${tenant.name}`
+        : `Updated feature flags/quotas for ${tenant.name}`,
       beforeValue,
-      afterValue: features.toObject(),
+      afterValue: {
+        limits: tenant.limits?.toObject?.() || tenant.limits,
+        features: features.toObject(),
+      },
     });
 
     const hydrated = await hydrateTenantRow(tenant);
     res.json({
       success: true,
-      message: `Feature flags updated for '${tenant.name}'.`,
+      message: resetToPlanDefaults
+        ? `Restored ${tenant.planCode} defaults for '${tenant.name}'.`
+        : `Module flags & quotas updated for '${tenant.name}'.`,
       data: hydrated,
     });
   } catch (error) {
@@ -543,7 +610,7 @@ export const impersonateTenant = async (req, res) => {
       token,
       user: formatUserResponse(req.user, { tenant, impersonation }),
       tenant: serializeTenantSummary(tenant),
-      branding: serializeBrandingSummary(branding),
+      branding: serializeBrandingSummary(branding, features),
       features: serializeFeaturesSummary(features),
       impersonation,
     });
@@ -603,7 +670,15 @@ export const updatePlanDefinition = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Plan definition not found.' });
     }
 
-    const { displayName, tagline, monthlyPriceInr, limits, features, syncExistingTenants = false } = req.body;
+    const {
+      displayName,
+      tagline,
+      monthlyPriceInr,
+      limits,
+      features,
+      syncExistingTenants = true,
+      overwriteCustomOverrides = false,
+    } = req.body;
     if (displayName !== undefined && String(displayName).trim()) plan.displayName = String(displayName).trim();
     if (tagline !== undefined) plan.tagline = String(tagline || '').trim();
     if (monthlyPriceInr !== undefined) plan.monthlyPriceInr = Math.max(0, Number(monthlyPriceInr) || 0);
@@ -623,22 +698,46 @@ export const updatePlanDefinition = async (req, res) => {
     }
     await plan.save();
 
+    let syncedCount = 0;
     if (syncExistingTenants) {
       const matchingTenants = await Tenant.find({ planCode: code });
       for (const t of matchingTenants) {
+        const limitOverrides = new Set(overwriteCustomOverrides ? [] : t.customLimitOverrides || []);
+        const featureOverrides = new Set(overwriteCustomOverrides ? [] : t.customFeatureOverrides || []);
+
+        const currentLimits = t.limits?.toObject?.() || t.limits || {};
         t.limits = {
-          maxEmployees: plan.limits.maxEmployees,
-          maxLocations: plan.limits.maxLocations,
-          whatsappMonthlyQuota: plan.limits.whatsappMonthlyQuota,
+          maxEmployees: limitOverrides.has('maxEmployees')
+            ? Number(currentLimits.maxEmployees || plan.limits.maxEmployees)
+            : plan.limits.maxEmployees,
+          maxLocations: limitOverrides.has('maxLocations')
+            ? Number(currentLimits.maxLocations || plan.limits.maxLocations)
+            : plan.limits.maxLocations,
+          whatsappMonthlyQuota: limitOverrides.has('whatsappMonthlyQuota')
+            ? Number(currentLimits.whatsappMonthlyQuota ?? plan.limits.whatsappMonthlyQuota)
+            : plan.limits.whatsappMonthlyQuota,
         };
-        await t.save();
-        const { features: fDoc } = await ensureTenantSidecars(t);
+        if (overwriteCustomOverrides) {
+          t.customLimitOverrides = [];
+          t.customFeatureOverrides = [];
+        }
+
+        const { branding: bDoc, features: fDoc } = await ensureTenantSidecars(t);
         for (const key of FEATURE_KEYS) {
-          if (plan.features[key] !== undefined) {
+          if (!featureOverrides.has(key) && plan.features[key] !== undefined) {
             fDoc[key] = Boolean(plan.features[key]);
           }
         }
         await fDoc.save();
+
+        if (!fDoc.allowWhiteLabel && bDoc.showPoweredByGridNest === false) {
+          bDoc.showPoweredByGridNest = true;
+          await bDoc.save();
+        }
+
+        syncTenantOverrideLists(t, fDoc, plan);
+        await t.save();
+        syncedCount += 1;
       }
     }
 
@@ -649,10 +748,17 @@ export const updatePlanDefinition = async (req, res) => {
       targetModel: 'PlanDefinition',
       targetId: plan._id,
       targetIdentifier: plan.planCode,
-      details: `Updated ${plan.planCode} plan limits and module matrix`,
+      details: `Updated ${plan.planCode} plan limits and module matrix${syncExistingTenants ? ` (synced ${syncedCount} companies)` : ''}`,
     });
 
-    res.json({ success: true, message: `${plan.displayName} plan updated.`, data: plan });
+    res.json({
+      success: true,
+      message: syncExistingTenants
+        ? `${plan.displayName} plan updated and synced to ${syncedCount} ${syncedCount === 1 ? 'company' : 'companies'}.`
+        : `${plan.displayName} plan updated.`,
+      data: plan,
+      syncedCount,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

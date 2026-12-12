@@ -22,6 +22,9 @@ import {
   Calendar,
   Copy,
   Check,
+  Pencil,
+  RotateCcw,
+  Lock,
 } from 'lucide-react';
 import api from '../../api/axios';
 import { useAuth } from '../../context/AuthContext';
@@ -40,12 +43,10 @@ const FEATURE_META = [
   { key: 'customReports', label: 'Custom Reports & Exports' },
   { key: 'bilingualUi', label: 'Bilingual UI (EN / हिं)' },
   { key: 'whatsappAlerts', label: 'WhatsApp Alerts (Phase 6 Add-on)' },
-];
-
-const PLAN_FEATURE_META = [
-  ...FEATURE_META,
   { key: 'allowWhiteLabel', label: 'White-Label (Hide Powered by GridNest)' },
 ];
+
+const PLAN_FEATURE_META = FEATURE_META;
 
 const toDateInput = (val) => {
   if (!val) return '';
@@ -87,7 +88,7 @@ export const SuperAdminConsole = () => {
   const [tenants, setTenants] = useState([]);
   const [plans, setPlans] = useState([]);
   const [planSavingCode, setPlanSavingCode] = useState('');
-  const [syncExistingOnPlanSave, setSyncExistingOnPlanSave] = useState(false);
+  const [syncExistingOnPlanSave, setSyncExistingOnPlanSave] = useState(true);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -125,9 +126,11 @@ export const SuperAdminConsole = () => {
   const [editForm, setEditForm] = useState({});
   const [editSaving, setEditSaving] = useState(false);
 
-  // Features Modal
+  // Features & Quota Overrides Modal
   const [featuresTarget, setFeaturesTarget] = useState(null);
   const [featuresForm, setFeaturesForm] = useState({});
+  const [limitsForm, setLimitsForm] = useState({ maxEmployees: 25, maxLocations: 3, whatsappMonthlyQuota: 0 });
+  const [featuresEditMode, setFeaturesEditMode] = useState(false);
   const [featuresSaving, setFeaturesSaving] = useState(false);
 
   // Support Impersonation Modal
@@ -305,20 +308,61 @@ export const SuperAdminConsole = () => {
   const openFeaturesModal = (tenant) => {
     setFeaturesTarget(tenant);
     setFeaturesForm({ ...(tenant.features || {}) });
+    setLimitsForm({
+      maxEmployees: tenant.limits?.maxEmployees ?? 25,
+      maxLocations: tenant.limits?.maxLocations ?? 3,
+      whatsappMonthlyQuota: tenant.limits?.whatsappMonthlyQuota ?? 0,
+    });
+    setFeaturesEditMode(false);
   };
 
   const handleSaveFeatures = async (e) => {
     e.preventDefault();
     setFeaturesSaving(true);
     try {
-      const res = await api.patch(`/superadmin/tenants/${featuresTarget._id}/features`, featuresForm);
+      const payload = {
+        ...featuresForm,
+        limits: {
+          maxEmployees: Math.max(1, Number(limitsForm.maxEmployees) || 1),
+          maxLocations: Math.max(1, Number(limitsForm.maxLocations) || 1),
+          whatsappMonthlyQuota: Math.max(0, Number(limitsForm.whatsappMonthlyQuota) || 0),
+        },
+      };
+      const res = await api.patch(`/superadmin/tenants/${featuresTarget._id}/features`, payload);
       if (res.data.success) {
         setAlert({ type: 'success', message: res.data.message });
         setFeaturesTarget(null);
+        setFeaturesEditMode(false);
         loadConsoleData();
       }
     } catch (err) {
       setAlert({ type: 'error', message: err.response?.data?.message || 'Failed to update module toggles.' });
+    } finally {
+      setFeaturesSaving(false);
+    }
+  };
+
+  const handleResetFeaturesToPlan = async () => {
+    if (!featuresTarget) return;
+    setFeaturesSaving(true);
+    try {
+      const res = await api.patch(`/superadmin/tenants/${featuresTarget._id}/features`, {
+        resetToPlanDefaults: true,
+      });
+      if (res.data.success) {
+        setAlert({ type: 'success', message: res.data.message });
+        setFeaturesTarget(res.data.data);
+        setFeaturesForm({ ...(res.data.data?.features || {}) });
+        setLimitsForm({
+          maxEmployees: res.data.data?.limits?.maxEmployees ?? 25,
+          maxLocations: res.data.data?.limits?.maxLocations ?? 3,
+          whatsappMonthlyQuota: res.data.data?.limits?.whatsappMonthlyQuota ?? 0,
+        });
+        setFeaturesEditMode(false);
+        loadConsoleData();
+      }
+    } catch (err) {
+      setAlert({ type: 'error', message: err.response?.data?.message || 'Failed to reset to plan defaults.' });
     } finally {
       setFeaturesSaving(false);
     }
@@ -1209,39 +1253,235 @@ export const SuperAdminConsole = () => {
         </form>
       </Modal>
 
-      {/* Modal 3: Module Features */}
+      {/* Modal 3: Module Features & Custom Quota Overrides */}
       <Modal
         isOpen={Boolean(featuresTarget)}
-        onClose={() => setFeaturesTarget(null)}
-        title={`Module Flags — ${featuresTarget?.name || ''}`}
-        subtitle="Enable or disable SaaS features per tenant (WhatsApp remains off until Phase 6)."
-        maxWidth="max-w-md"
+        onClose={() => {
+          setFeaturesTarget(null);
+          setFeaturesEditMode(false);
+        }}
+        title={`Plan Modules & Add-ons — ${featuresTarget?.name || ''}`}
+        subtitle={`Base Plan: ${featuresTarget?.planCode || 'STARTER'} • Click Edit to grant extra employee quota or add-on modules for this company.`}
+        maxWidth="max-w-lg"
       >
-        <form onSubmit={handleSaveFeatures} className="space-y-3 text-xs">
-          {FEATURE_META.map((item) => (
-            <label
-              key={item.key}
-              className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer"
-            >
-              <span className="font-medium text-slate-800">{item.label}</span>
-              <input
-                type="checkbox"
-                checked={Boolean(featuresForm[item.key])}
-                onChange={(e) => setFeaturesForm({ ...featuresForm, [item.key]: e.target.checked })}
-                className="w-4 h-4 accent-brand-600"
-              />
-            </label>
-          ))}
+        {(() => {
+          const basePlan =
+            plans.find((p) => p.planCode === featuresTarget?.planCode) || plans[0] || {};
+          const planLimits = basePlan.limits || {};
+          const planFeatures = basePlan.features || {};
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <Button type="button" variant="outline" size="sm" onClick={() => setFeaturesTarget(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" isLoading={featuresSaving}>
-              Save Feature Flags
-            </Button>
-          </div>
-        </form>
+          return (
+            <form onSubmit={handleSaveFeatures} className="space-y-4 text-xs">
+              {/* Top Mode Banner + Edit Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    {featuresTarget?.planCode || 'STARTER'} PLAN
+                  </span>
+                  {!featuresEditMode ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 font-medium">
+                      <Lock className="w-3 h-3" /> View Mode (Plan + Active Add-ons)
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-emerald-700 font-semibold">
+                      Edit Unlocked — Customize limits & extra modules
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {featuresEditMode ? (
+                    <button
+                      type="button"
+                      disabled={featuresSaving}
+                      onClick={handleResetFeaturesToPlan}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold"
+                      title="Restore all limits and modules back to the base plan defaults"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset to Plan Defaults
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setFeaturesEditMode(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-semibold shadow-xs"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      Edit Add-ons & Quotas
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Quota Overrides (Employees / Locations / WhatsApp) */}
+              <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-800 uppercase tracking-wider text-[11px]">
+                    Capacity Limits (Per-Client Override)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Used: {featuresTarget?.usage?.employeesCount ?? 0} emp ·{' '}
+                    {featuresTarget?.usage?.locationsCount ?? 0} loc
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Max Employees
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={!featuresEditMode}
+                      value={limitsForm.maxEmployees ?? 25}
+                      onChange={(e) =>
+                        setLimitsForm((prev) => ({ ...prev, maxEmployees: e.target.value }))
+                      }
+                      className={`w-full px-2.5 py-1.5 rounded-lg border font-semibold ${
+                        featuresEditMode
+                          ? 'bg-white border-brand-300 text-slate-900'
+                          : 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                      }`}
+                    />
+                    <div className="text-[10px] text-slate-400 mt-0.5 flex items-center justify-between">
+                      <span>Plan: {planLimits.maxEmployees ?? 25}</span>
+                      {Number(limitsForm.maxEmployees) !== Number(planLimits.maxEmployees ?? 25) && (
+                        <span className="text-amber-700 font-bold">Custom</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Max Locations
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={!featuresEditMode}
+                      value={limitsForm.maxLocations ?? 3}
+                      onChange={(e) =>
+                        setLimitsForm((prev) => ({ ...prev, maxLocations: e.target.value }))
+                      }
+                      className={`w-full px-2.5 py-1.5 rounded-lg border font-semibold ${
+                        featuresEditMode
+                          ? 'bg-white border-brand-300 text-slate-900'
+                          : 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                      }`}
+                    />
+                    <div className="text-[10px] text-slate-400 mt-0.5 flex items-center justify-between">
+                      <span>Plan: {planLimits.maxLocations ?? 3}</span>
+                      {Number(limitsForm.maxLocations) !== Number(planLimits.maxLocations ?? 3) && (
+                        <span className="text-amber-700 font-bold">Custom</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      WhatsApp Quota
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={!featuresEditMode}
+                      value={limitsForm.whatsappMonthlyQuota ?? 0}
+                      onChange={(e) =>
+                        setLimitsForm((prev) => ({ ...prev, whatsappMonthlyQuota: e.target.value }))
+                      }
+                      className={`w-full px-2.5 py-1.5 rounded-lg border font-semibold ${
+                        featuresEditMode
+                          ? 'bg-white border-brand-300 text-slate-900'
+                          : 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                      }`}
+                    />
+                    <div className="text-[10px] text-slate-400 mt-0.5 flex items-center justify-between">
+                      <span>Plan: {planLimits.whatsappMonthlyQuota ?? 0}</span>
+                      {Number(limitsForm.whatsappMonthlyQuota) !==
+                        Number(planLimits.whatsappMonthlyQuota ?? 0) && (
+                        <span className="text-amber-700 font-bold">Custom</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* All 11 Modules List */}
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                {FEATURE_META.map((item) => {
+                  const isPlanIncluded = Boolean(planFeatures[item.key]);
+                  const isChecked = Boolean(featuresForm[item.key]);
+                  const isCustomOverride = isChecked !== isPlanIncluded;
+
+                  return (
+                    <label
+                      key={item.key}
+                      className={`flex items-center justify-between p-2.5 rounded-xl border transition-colors ${
+                        featuresEditMode
+                          ? 'border-slate-200 hover:bg-slate-50 cursor-pointer'
+                          : 'border-slate-100 bg-slate-50/60 cursor-default'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-slate-800">{item.label}</span>
+                        {isPlanIncluded ? (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            Included in {featuresTarget?.planCode}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                            Higher Plan / Add-on
+                          </span>
+                        )}
+                        {isCustomOverride && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                              isChecked
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                            }`}
+                          >
+                            {isChecked ? 'Extra Enabled' : 'Custom Off'}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={!featuresEditMode}
+                        checked={isChecked}
+                        onChange={(e) =>
+                          setFeaturesForm({ ...featuresForm, [item.key]: e.target.checked })
+                        }
+                        className={`w-4 h-4 accent-brand-600 ${
+                          !featuresEditMode ? 'cursor-not-allowed opacity-75' : ''
+                        }`}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setFeaturesTarget(null);
+                    setFeaturesEditMode(false);
+                  }}
+                >
+                  {featuresEditMode ? 'Cancel' : 'Close'}
+                </Button>
+                {featuresEditMode && (
+                  <Button type="submit" variant="primary" size="sm" isLoading={featuresSaving}>
+                    Save Custom Modules & Limits
+                  </Button>
+                )}
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Modal 4: Audited Support Impersonation */}

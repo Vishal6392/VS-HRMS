@@ -39,7 +39,7 @@ export const getPublicBranding = async (req, res) => {
       });
     }
 
-    const { branding } = await ensureTenantSidecars(tenant);
+    const { branding, features } = await ensureTenantSidecars(tenant);
     return res.json({
       success: true,
       found: true,
@@ -49,7 +49,7 @@ export const getPublicBranding = async (req, res) => {
         status: tenant.status,
         defaultLanguage: tenant.defaultLanguage || 'en',
       },
-      branding: serializeBrandingSummary(branding),
+      branding: serializeBrandingSummary(branding, features),
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -65,7 +65,7 @@ export const getTenantSettings = async (req, res) => {
     res.json({
       success: true,
       tenant: serializeTenantSummary(req.tenant),
-      branding: serializeBrandingSummary(req.branding),
+      branding: serializeBrandingSummary(req.branding, req.features),
       features: serializeFeaturesSummary(req.features),
       usage,
     });
@@ -96,11 +96,13 @@ export const updateTenantSettings = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Company workspace not found.' });
     }
 
-    if (showPoweredByGridNest === false && tenant.planCode === 'STARTER') {
+    const { branding, features } = await ensureTenantSidecars(tenant);
+
+    if (showPoweredByGridNest === false && !features.allowWhiteLabel) {
       return res.status(403).json({
         success: false,
         code: 'PLAN_UPGRADE_REQUIRED',
-        message: "Hiding the 'Powered by GridNest' badge requires Growth or Pro plan.",
+        message: "Hiding the 'Powered by GridNest' badge requires the White-Label module enabled on your plan.",
       });
     }
 
@@ -111,7 +113,6 @@ export const updateTenantSettings = async (req, res) => {
       return res.status(400).json({ success: false, message: 'accentColor must be a 6-digit hex code (e.g. #0F172A).' });
     }
 
-    const { branding, features } = await ensureTenantSidecars(tenant);
     const beforeValue = {
       name: tenant.name,
       defaultLanguage: tenant.defaultLanguage,
@@ -136,7 +137,10 @@ export const updateTenantSettings = async (req, res) => {
     if (loginTagline !== undefined) branding.loginTagline = String(loginTagline || '').trim();
     if (emailHeaderText !== undefined) branding.emailHeaderText = String(emailHeaderText || '').trim();
     if (showPoweredByGridNest !== undefined) {
-      branding.showPoweredByGridNest = tenant.planCode === 'STARTER' ? true : Boolean(showPoweredByGridNest);
+      branding.showPoweredByGridNest = !features.allowWhiteLabel ? true : Boolean(showPoweredByGridNest);
+    }
+    if (!features.allowWhiteLabel) {
+      branding.showPoweredByGridNest = true;
     }
     await branding.save();
 
@@ -161,7 +165,7 @@ export const updateTenantSettings = async (req, res) => {
       success: true,
       message: 'Company branding and settings updated successfully.',
       tenant: serializeTenantSummary(tenant),
-      branding: serializeBrandingSummary(branding),
+      branding: serializeBrandingSummary(branding, features),
       features: serializeFeaturesSummary(features),
       usage,
     });
