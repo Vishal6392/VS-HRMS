@@ -1,5 +1,13 @@
-const CACHE_NAME = 'gridnest-hrms-shell-v1';
-const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'gridnest-hrms-shell-v2';
+const SHELL_URLS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/apple-touch-icon.png',
+  '/icon.svg',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -22,7 +30,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/iclock')) {
+  if (
+    url.pathname.startsWith('/api') ||
+    url.pathname.startsWith('/iclock') ||
+    url.pathname.startsWith('/.well-known')
+  ) {
     return;
   }
 

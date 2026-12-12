@@ -121,13 +121,36 @@ export const createApp = () => {
   app.use('/iclock', iclockRoutes);
   app.use('/api/payroll', payrollRoutes);
 
+  // Android TWA Digital Asset Links verification (supports env override or static file)
+  app.get('/.well-known/assetlinks.json', (req, res, next) => {
+    const pkg = (process.env.ANDROID_APP_PACKAGE || '').trim();
+    const shaRaw = (process.env.ANDROID_APP_SHA256 || '').trim();
+    if (pkg && shaRaw) {
+      const fingerprints = shaRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return res.json([
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: pkg,
+            sha256_cert_fingerprints: fingerprints,
+          },
+        },
+      ]);
+    }
+    return next();
+  });
+
   // Serve Vite client build from client/dist
   const clientDistPath = path.resolve(__dirname, '../../client/dist');
   const assetsDistPath = path.resolve(clientDistPath, 'assets');
 
   app.use('/assets', express.static(assetsDistPath));
   app.use('*/assets', express.static(assetsDistPath));
-  app.use(express.static(clientDistPath));
+  app.use(express.static(clientDistPath, { dotfiles: 'allow' }));
 
   app.get('*', (req, res, next) => {
     if (req.originalUrl.startsWith('/api')) {
