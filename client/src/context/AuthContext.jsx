@@ -16,6 +16,7 @@ export const AuthProvider = ({ children }) => {
   const [branding, setBranding] = useState(null);
   const [features, setFeatures] = useState(null);
   const [impersonation, setImpersonation] = useState(null);
+  const [subscriptionWarning, setSubscriptionWarning] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const applySessionPayload = useCallback((payload = {}) => {
@@ -24,6 +25,7 @@ export const AuthProvider = ({ children }) => {
     setBranding(payload.branding || null);
     setFeatures(payload.features || null);
     setImpersonation(payload.impersonation || null);
+    setSubscriptionWarning(payload.subscriptionWarning || null);
   }, []);
 
   const clearSessionState = useCallback(() => {
@@ -33,6 +35,7 @@ export const AuthProvider = ({ children }) => {
     setBranding(null);
     setFeatures(null);
     setImpersonation(null);
+    setSubscriptionWarning(null);
     try {
       sessionStorage.removeItem(SESSION_ACTIVE_KEY);
       localStorage.removeItem(REMEMBER_ME_KEY);
@@ -116,7 +119,12 @@ export const AuthProvider = ({ children }) => {
         }
       } catch {}
       clearLegacyStorage();
-      return { success: true, user: res.data.user, tenant: res.data.tenant };
+      return {
+        success: true,
+        user: res.data.user,
+        tenant: res.data.tenant,
+        subscriptionWarning: res.data.subscriptionWarning || null,
+      };
     }
     return { success: false, message: res.data.message };
   };
@@ -192,6 +200,7 @@ export const AuthProvider = ({ children }) => {
         branding,
         features,
         impersonation,
+        subscriptionWarning,
         accessRole,
         isAuthenticated: !!user,
         isPlatformSuperAdmin,

@@ -9,6 +9,12 @@ import {
   getAttendanceDetail,
   adjustAttendance,
 } from '../controllers/attendanceController.js';
+import {
+  createRegularizationRequest,
+  getMyRegularizations,
+  getTeamRegularizations,
+  reviewRegularizationRequest,
+} from '../controllers/regularizationController.js';
 import { protect } from '../middleware/auth.js';
 import {
   requireFeature,
@@ -31,5 +37,11 @@ router.get('/my-history', getMyAttendanceHistory);
 router.get('/all', requireTenantAdmin, getAllAttendance);
 router.get('/detail/:id', getAttendanceDetail); // Available to admin (in-scope) or employee owner
 router.put('/adjust/:id', requireTenantAdmin, adjustAttendance);
+
+// Missed-Punch Regularization (Employee submit + HR time-edit & approval)
+router.post('/regularizations', createRegularizationRequest);
+router.get('/regularizations/my', getMyRegularizations);
+router.get('/regularizations', requireTenantAdmin, getTeamRegularizations);
+router.patch('/regularizations/:id/review', requireTenantAdmin, reviewRegularizationRequest);
 
 export default router;

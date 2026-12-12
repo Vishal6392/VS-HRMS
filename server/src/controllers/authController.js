@@ -9,8 +9,10 @@ import { logAudit } from '../services/auditService.js';
 import {
   ensureTenantSidecars,
   evaluateTenantSubscription,
+  getSubscriptionWarning,
   normalizeCompanyCode,
 } from '../utils/tenantBootstrap.js';
+import { sendSubscriptionWarningEmailIfNeeded } from '../services/dailyDigestScheduler.js';
 import { resolveAccessRole, ROLES } from '../middleware/tenantScope.js';
 import { sendTemplatedEmail } from '../services/emailService.js';
 import {
@@ -417,6 +419,15 @@ export const login = async (req, res) => {
       });
     }
 
+    const subscriptionWarning =
+      !isSuper && tenant && ['OWNER', 'HR_ADMIN'].includes(resolveAccessRole(user))
+        ? getSubscriptionWarning(tenant)
+        : null;
+
+    if (subscriptionWarning && process.env.NODE_ENV !== 'test') {
+      sendSubscriptionWarningEmailIfNeeded(tenant).catch(() => {});
+    }
+
     res.json({
       success: true,
       message: 'Login successful',
@@ -425,6 +436,7 @@ export const login = async (req, res) => {
       tenant: serializeTenantSummary(tenant),
       branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
+      subscriptionWarning,
       impersonation: null,
     });
   } catch (error) {
@@ -522,6 +534,11 @@ export const refreshAccessToken = async (req, res) => {
     const accessToken = generateAccessToken(user._id);
     res.cookie(REFRESH_COOKIE_NAME, nextRefresh, getRefreshCookieOptions(true, allowRemember));
 
+    const subscriptionWarning =
+      !isUserSuperAdmin(user) && tenant && ['OWNER', 'HR_ADMIN'].includes(resolveAccessRole(user))
+        ? getSubscriptionWarning(tenant)
+        : null;
+
     res.json({
       success: true,
       token: accessToken,
@@ -529,6 +546,7 @@ export const refreshAccessToken = async (req, res) => {
       tenant: serializeTenantSummary(tenant),
       branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
+      subscriptionWarning,
       impersonation: null,
     });
   } catch (error) {
@@ -796,12 +814,18 @@ export const getMe = async (req, res) => {
     const branding = req.branding || null;
     const features = req.features || null;
 
+    const subscriptionWarning =
+      !isUserSuperAdmin(user) && tenant && ['OWNER', 'HR_ADMIN'].includes(resolveAccessRole(user))
+        ? getSubscriptionWarning(tenant)
+        : null;
+
     res.json({
       success: true,
       user: formatUserResponse(user, { tenant, impersonation: req.impersonation }),
       tenant: serializeTenantSummary(tenant),
       branding: tenant ? serializeBrandingSummary(branding) : serializeBrandingSummary(null),
       features: serializeFeaturesSummary(features),
+      subscriptionWarning,
       impersonation: req.impersonation || null,
     });
   } catch (error) {

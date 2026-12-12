@@ -163,6 +163,40 @@ export const evaluateTenantSubscription = async (tenant, now = new Date()) => {
 };
 
 /**
+ * Compute 7-day subscription expiry warning metadata for Company Owners & HR Admins.
+ */
+export const getSubscriptionWarning = (tenant, now = new Date()) => {
+  if (!tenant || tenant.status === 'EXPIRED' || tenant.status === 'SUSPENDED') return null;
+  const endDate = tenant.subscription?.endDate ? new Date(tenant.subscription.endDate) : null;
+  if (!endDate || Number.isNaN(endDate.getTime())) return null;
+
+  const endCutoff = new Date(endDate);
+  endCutoff.setHours(23, 59, 59, 999);
+  const diffMs = endCutoff.getTime() - now.getTime();
+  if (diffMs < 0) return null;
+
+  const daysRemaining = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  if (daysRemaining > 7) return null;
+
+  const endDateFormatted = endDate.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  return {
+    expiringSoon: true,
+    daysRemaining,
+    endDate: endDate.toISOString(),
+    endDateFormatted,
+    message:
+      daysRemaining <= 1
+        ? `Your company subscription expires today (${endDateFormatted}). Please renew to avoid service interruption.`
+        : `Your company subscription expires in ${daysRemaining} days (${endDateFormatted}). Please renew soon.`,
+  };
+};
+
+/**
  * Normalize a company name or string into a URL-safe lowercase slug.
  */
 export const slugifyCompany = (value = '') =>

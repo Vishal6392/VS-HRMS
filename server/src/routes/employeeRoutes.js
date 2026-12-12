@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   getEmployees,
+  exportEmployeesCsv,
   getEmployeeById,
   createEmployee,
   updateEmployee,
@@ -20,6 +21,7 @@ const router = express.Router();
 router.use(protect, requireTenantContext);
 
 router.get('/', requireTenantAdmin, getEmployees);
+router.get('/export', requireTenantAdmin, exportEmployeesCsv);
 router.get('/:id', getEmployeeById);
 
 // Company Owner / HR Admin lifecycle actions

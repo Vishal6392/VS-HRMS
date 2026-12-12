@@ -8,6 +8,8 @@ import {
 import {
   getSalaryProfiles,
   upsertSalaryProfile,
+  bulkImportSalaryProfiles,
+  exportSalaryProfilesCsv,
   getAdvances,
   createAdvance,
   updateAdvanceStatus,
@@ -16,6 +18,7 @@ import {
   finalizeRun,
   markRunPaid,
   getRunPayslips,
+  exportRunPayoutCsv,
   emailPayslip,
   requestMyPayslip,
   getMyPayslipRequests,
@@ -44,6 +47,8 @@ router.get('/payslips/:id/print', getPrintablePayslip);
 
 // Admin / HR Payroll Management
 router.get('/profiles', requireCompanyOwnerOrHR, getSalaryProfiles);
+router.get('/profiles/export', requireCompanyOwnerOrHR, exportSalaryProfilesCsv);
+router.post('/profiles/bulk-import', requireCompanyOwnerOrHR, bulkImportSalaryProfiles);
 router.put('/profiles/:employeeId', requireCompanyOwnerOrHR, upsertSalaryProfile);
 
 router.get('/advances', requireCompanyOwnerOrHR, getAdvances);
@@ -55,6 +60,7 @@ router.post('/runs/generate', requireCompanyOwnerOrHR, generatePayroll);
 router.patch('/runs/:id/finalize', requireCompanyOwnerOrHR, finalizeRun);
 router.patch('/runs/:id/mark-paid', requireCompanyOwnerOrHR, markRunPaid);
 router.get('/runs/:id/payslips', requireCompanyOwnerOrHR, getRunPayslips);
+router.get('/runs/:id/payout-export', requireCompanyOwnerOrHR, exportRunPayoutCsv);
 
 router.post('/payslips/:id/send-email', requireCompanyOwnerOrHR, emailPayslip);
 

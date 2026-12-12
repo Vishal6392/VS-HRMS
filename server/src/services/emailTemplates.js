@@ -296,6 +296,33 @@ const TEMPLATES = {
       `,
     }),
   },
+
+  SUBSCRIPTION_EXPIRING: {
+    en: ({ ownerName, companyName, companyCode, daysRemaining, endDateFormatted }) => ({
+      subject: `Action Required: ${companyName} Subscription Expires in ${daysRemaining} Day(s)`,
+      text: `Hello ${ownerName || 'Owner'},\n\nYour GridNest HRMS subscription for ${companyName} (${companyCode}) will expire in ${daysRemaining} day(s) on ${endDateFormatted}.\nPlease renew your plan before the expiry date to avoid automatic account hold.`,
+      title: 'Subscription Renewal Reminder',
+      bodyHtml: `
+        <p>Hello <strong>${escapeHtml(ownerName || 'Company Owner')}</strong>,</p>
+        <p>Your subscription for <strong>${escapeHtml(companyName)}</strong> (${escapeHtml(companyCode)}) is expiring in <strong>${escapeHtml(daysRemaining)} day(s)</strong> on <strong>${escapeHtml(endDateFormatted)}</strong>.</p>
+        <div style="padding:12px 14px;margin:14px 0;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;color:#92400e;font-size:13px;">
+          Please contact your GridNest administrator to renew before <strong>${escapeHtml(endDateFormatted)}</strong> so your team does not lose access.
+        </div>
+      `,
+    }),
+    hi: ({ ownerName, companyName, companyCode, daysRemaining, endDateFormatted }) => ({
+      subject: `सूचना: ${companyName} की सदस्यता ${daysRemaining} दिन में समाप्त हो रही है`,
+      text: `नमस्ते ${ownerName || 'प्रबंधक'},\n\n${companyName} (${companyCode}) की GridNest HRMS सदस्यता ${daysRemaining} दिन में (${endDateFormatted}) समाप्त हो रही है। कृपया समय पर नवीनीकरण कराएं।`,
+      title: 'सदस्यता नवीनीकरण अनुस्मारक',
+      bodyHtml: `
+        <p>नमस्ते <strong>${escapeHtml(ownerName || 'कंपनी ओनर')}</strong>,</p>
+        <p><strong>${escapeHtml(companyName)}</strong> (${escapeHtml(companyCode)}) की सदस्यता <strong>${escapeHtml(daysRemaining)} दिन</strong> में (<strong>${escapeHtml(endDateFormatted)}</strong>) समाप्त हो रही है।</p>
+        <div style="padding:12px 14px;margin:14px 0;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;color:#92400e;font-size:13px;">
+          सेवा में रुकावट से बचने के लिए कृपया ${escapeHtml(endDateFormatted)} से पहले नवीनीकरण कराएं।
+        </div>
+      `,
+    }),
+  },
 };
 
 export const renderEmailTemplate = ({

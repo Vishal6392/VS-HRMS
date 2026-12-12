@@ -9,6 +9,8 @@ import {
   Users,
   XCircle,
   Check,
+  Download,
+  Upload,
 } from 'lucide-react';
 import api from '../../api/axios';
 
@@ -48,6 +50,10 @@ export default function PayrollManagement() {
     monthlyDeduction: '',
     reason: 'Salary Advance / Udhaar',
   });
+
+  const [salaryCsv, setSalaryCsv] = useState(
+    'employeeId,payType,basePay,hra,specialAllowance,overtimeHourlyRate,bankAccountNumber,ifscCode,upiId\nEMP001,MONTHLY,25000,5000,2000,0,1234567890,SBIN0001234,emp@upi'
+  );
 
   const loadAll = async () => {
     setLoading(true);
@@ -190,6 +196,50 @@ export default function PayrollManagement() {
       await loadAll();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to add advance.');
+    }
+  };
+
+  const handleDownloadCsv = async (urlPath, filename) => {
+    setError('');
+    try {
+      const res = await api.get(urlPath, { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.response?.data?.message || 'CSV export failed.');
+    }
+  };
+
+  const handleBulkImportProfiles = async () => {
+    setError('');
+    setNotice('');
+    try {
+      const lines = String(salaryCsv || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 2) {
+        setError('Please provide CSV header + at least one data row.');
+        return;
+      }
+      const headers = lines[0].split(',').map((h) => h.trim());
+      const rows = lines.slice(1).map((line) => {
+        const vals = line.split(',').map((v) => v.trim());
+        const obj = {};
+        headers.forEach((h, i) => {
+          obj[h] = vals[i] ?? '';
+        });
+        return obj;
+      });
+      const res = await api.post('/payroll/profiles/bulk-import', { rows });
+      setNotice(res.data?.message || 'Salary profiles imported.');
+      await loadAll();
+    } catch (err) {
+      setError(err.response?.data?.message || 'Bulk import failed.');
     }
   };
 
@@ -339,6 +389,18 @@ export default function PayrollManagement() {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownloadCsv(
+                                `/payroll/runs/${run._id}/payout-export`,
+                                `bank-payout-${run.year}-${String(run.month).padStart(2, '0')}.csv`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800 text-white rounded text-xs font-semibold"
+                          >
+                            <Download className="w-3 h-3" /> Payout CSV
+                          </button>
                           {run.status === 'DRAFT' && (
                             <button
                               type="button"
@@ -605,37 +667,70 @@ export default function PayrollManagement() {
             </button>
           </form>
 
-          <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 font-bold text-slate-900 text-sm">
-              Active Salary Profiles ({profiles.length})
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 text-xs uppercase text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">Employee</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Base Pay</th>
-                    <th className="px-4 py-3">Statutory</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {profiles.map((p) => (
-                    <tr key={p._id}>
-                      <td className="px-4 py-3 font-medium">
-                        {p.employee?.fullName} ({p.employee?.employeeId})
-                      </td>
-                      <td className="px-4 py-3 text-xs">{p.payType}</td>
-                      <td className="px-4 py-3 font-semibold">₹{p.basePay}</td>
-                      <td className="px-4 py-3 text-xs text-slate-500">
-                        {[p.pfEnabled && 'PF', p.esiEnabled && 'ESI', p.ptEnabled && 'PT']
-                          .filter(Boolean)
-                          .join(', ') || 'None'}
-                      </td>
+          <div className="lg:col-span-2 space-y-6">
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                <span className="font-bold text-slate-900 text-sm">
+                  Active Salary Profiles ({profiles.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCsv('/payroll/profiles/export', 'salary-profiles-export.csv')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3">Employee</th>
+                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3">Base Pay</th>
+                      <th className="px-4 py-3">Statutory</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {profiles.map((p) => (
+                      <tr key={p._id}>
+                        <td className="px-4 py-3 font-medium">
+                          {p.employee?.fullName} ({p.employee?.employeeId})
+                        </td>
+                        <td className="px-4 py-3 text-xs">{p.payType}</td>
+                        <td className="px-4 py-3 font-semibold">₹{p.basePay}</td>
+                        <td className="px-4 py-3 text-xs text-slate-500">
+                          {[p.pfEnabled && 'PF', p.esiEnabled && 'ESI', p.ptEnabled && 'PT']
+                            .filter(Boolean)
+                            .join(', ') || 'None'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Upload className="w-4 h-4 text-brand-600" />
+                Bulk Import Salary Profiles (CSV / Excel)
+              </h3>
+              <textarea
+                rows={4}
+                value={salaryCsv}
+                onChange={(e) => setSalaryCsv(e.target.value)}
+                className="w-full p-2.5 font-mono text-xs border border-slate-200 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={handleBulkImportProfiles}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold rounded-lg"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Import Salary CSV
+              </button>
             </div>
           </div>
         </div>

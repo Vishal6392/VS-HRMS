@@ -190,9 +190,20 @@ export const PunchActionCard = ({ summary, shift, onPunchSuccess, onQrComplete }
                   Scan Location QR
                 </Button>
               )}
-              {features?.mobilePunch === false && features?.locationQrPunch === false && (
-                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium text-center">
-                  Mobile GPS & QR punch are disabled on your company plan. Please use your biometric terminal.
+              {features?.mobilePunch === false && (
+                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium text-center space-y-1">
+                  <div>
+                    Mobile GPS Punch is disabled by your company plan.{' '}
+                    {features?.locationQrPunch !== false
+                      ? 'Please scan the Office Location QR or use your Biometric terminal.'
+                      : 'Please use your Biometric terminal.'}
+                  </div>
+                  <div className="text-[11px] text-amber-700">
+                    मोबाइल GPS पंच बंद है।{' '}
+                    {features?.locationQrPunch !== false
+                      ? 'कृपया ऑफिस QR स्कैन करें या बायोमेट्रिक मशीन का उपयोग करें।'
+                      : 'कृपया बायोमेट्रिक मशीन का उपयोग करें।'}
+                  </div>
                 </div>
               )}
             </>

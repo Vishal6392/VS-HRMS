@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -10,6 +10,8 @@ import {
   Globe,
   CalendarOff,
   FileText,
+  Smartphone,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useBrand } from '../../context/BrandContext';
@@ -21,6 +23,49 @@ export const EmployeeLayout = () => {
   const { branding } = useBrand();
   const { language, toggleLanguage, t } = useLanguage();
   const navigate = useNavigate();
+
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [showIosHint, setShowIosHint] = useState(false);
+  const [dismissedInstall, setDismissedInstall] = useState(() => {
+    try {
+      return localStorage.getItem('gridnest_install_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const isStandalone =
+      window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (isStandalone) return;
+
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
+    if (isIos) setShowIosHint(true);
+
+    const onBeforeInstall = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    const res = await installPrompt.userChoice;
+    if (res?.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
+
+  const dismissInstallBanner = () => {
+    setDismissedInstall(true);
+    try {
+      localStorage.setItem('gridnest_install_dismissed', '1');
+    } catch {}
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -127,6 +172,39 @@ export const EmployeeLayout = () => {
 
       {/* Main Screen Content */}
       <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6">
+        {!dismissedInstall && (installPrompt || showIosHint) && (
+          <div className="mb-4 bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-indigo-950">
+              <Smartphone className="w-4 h-4 text-indigo-600 shrink-0" />
+              {installPrompt ? (
+                <span>Install <strong>{portalTitle}</strong> on your phone home screen for 1-tap access.</span>
+              ) : (
+                <span>
+                  On iPhone/iPad: tap <strong>Share</strong> then <strong>&quot;Add to Home Screen&quot;</strong> to install.
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {installPrompt && (
+                <button
+                  type="button"
+                  onClick={handleInstallApp}
+                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg"
+                >
+                  Install App
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissInstallBanner}
+                className="p-1 text-indigo-400 hover:text-indigo-700"
+                aria-label="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         <Outlet />
       </main>
 

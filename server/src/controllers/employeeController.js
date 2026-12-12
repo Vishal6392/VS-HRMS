@@ -137,6 +137,62 @@ export const getEmployees = async (req, res) => {
   }
 };
 
+export const exportEmployeesCsv = async (req, res) => {
+  try {
+    const query = { tenantId: req.tenantId };
+    if (isAreaManagerRequest(req)) {
+      const managedIds = getManagedLocationIds(req);
+      query.primaryLocationId = { $in: managedIds };
+    }
+    const employees = await Employee.find(query)
+      .populate('assignedShift', 'shiftCode shiftName')
+      .populate('primaryLocationId', 'locationCode locationName')
+      .sort({ employeeId: 1 })
+      .lean();
+
+    const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'employeeId',
+      'fullName',
+      'email',
+      'mobile',
+      'department',
+      'designation',
+      'staffType',
+      'shiftCode',
+      'locationCode',
+      'biometricUserId',
+      'employmentStatus',
+    ];
+    const lines = [
+      headers.join(','),
+      ...employees.map((e) =>
+        [
+          e.employeeId,
+          e.fullName,
+          e.email,
+          e.mobile,
+          e.department,
+          e.designation,
+          e.staffType || 'MONTHLY',
+          e.assignedShift?.shiftCode || '',
+          e.primaryLocationId?.locationCode || '',
+          e.biometricUserId || '',
+          e.employmentStatus || 'ACTIVE',
+        ]
+          .map(csvEscape)
+          .join(',')
+      ),
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="employees-export.csv"');
+    res.send(lines.join('\n'));
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 export const getEmployeeById = async (req, res) => {
   try {
     const requesterEmpId = req.user?.employee?._id || req.user?.employee;

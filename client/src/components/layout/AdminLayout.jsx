@@ -37,6 +37,7 @@ export const AdminLayout = () => {
     accessRole,
     isOwnerOrHR,
     impersonation,
+    subscriptionWarning,
     exitImpersonation,
     logout,
   } = useAuth();
@@ -224,6 +225,14 @@ export const AdminLayout = () => {
             >
               {t('exitSupportMode')}
             </button>
+          </div>
+        )}
+        {subscriptionWarning?.expiringSoon && isOwnerOrHR && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 sm:px-8 py-2 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{subscriptionWarning.daysRemaining} day(s) left:</strong> {subscriptionWarning.message}
+            </span>
           </div>
         )}
 

@@ -34,6 +34,7 @@ export const Login = () => {
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
   const [activeSessionPrompt, setActiveSessionPrompt] = useState(null);
+  const [expiryWarningPrompt, setExpiryWarningPrompt] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -101,7 +102,11 @@ export const Login = () => {
         } else if (res.user.isPlatformSuperAdmin) {
           navigate('/superadmin');
         } else if (res.user.role === 'admin') {
-          navigate('/admin/dashboard');
+          if (res.subscriptionWarning?.expiringSoon) {
+            setExpiryWarningPrompt(res.subscriptionWarning);
+          } else {
+            navigate('/admin/dashboard');
+          }
         } else {
           navigate('/employee/dashboard');
         }
@@ -682,6 +687,43 @@ export const Login = () => {
                 Cancel
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7-Day Subscription Expiry Countdown Modal (Owner / HR must acknowledge OK) */}
+      {expiryWarningPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-md overflow-hidden p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 font-extrabold text-lg">
+                {expiryWarningPrompt.daysRemaining}d
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Subscription Expiring Soon ({expiryWarningPrompt.daysRemaining} Day
+                  {expiryWarningPrompt.daysRemaining === 1 ? '' : 's'} Left)
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  {expiryWarningPrompt.message}
+                </p>
+              </div>
+            </div>
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 font-medium">
+              Expiry Date: <span className="font-bold">{expiryWarningPrompt.endDateFormatted}</span>. Account will auto-hold after expiry until renewed.
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              onClick={() => {
+                setExpiryWarningPrompt(null);
+                navigate('/admin/dashboard');
+              }}
+              className="w-full"
+            >
+              OK, Continue to Dashboard
+            </Button>
           </div>
         </div>
       )}

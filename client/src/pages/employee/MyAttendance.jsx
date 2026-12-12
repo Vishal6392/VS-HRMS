@@ -24,25 +24,57 @@ import {
 
 export const MyAttendance = () => {
   const [history, setHistory] = useState([]);
+  const [regularizations, setRegularizations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedRecord, setSelectedRecord] = useState(null);
+  const [regModalOpen, setRegModalOpen] = useState(false);
+  const [regForm, setRegForm] = useState({
+    attendanceDate: new Date().toISOString().split('T')[0],
+    eventType: 'CHECK_IN',
+    requestedTime: '09:30',
+    reason: '',
+  });
+  const [regSaving, setRegSaving] = useState(false);
+  const [regNotice, setRegNotice] = useState('');
+  const [regError, setRegError] = useState('');
+
+  const loadData = async () => {
+    setIsLoading(true);
+    try {
+      const [histRes, regRes] = await Promise.all([
+        api.get('/attendance/my-history'),
+        api.get('/attendance/regularizations/my'),
+      ]);
+      if (histRes.data.success) setHistory(histRes.data.data || []);
+      if (regRes.data.success) setRegularizations(regRes.data.data || []);
+    } catch (err) {
+      console.error('Failed to fetch personal attendance history:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchHistory = async () => {
-      try {
-        const res = await api.get('/attendance/my-history');
-        if (res.data.success) {
-          setHistory(res.data.data);
-        }
-      } catch (err) {
-        console.error('Failed to fetch personal attendance history:', err);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchHistory();
+    loadData();
   }, []);
+
+  const handleSubmitRegularization = async (e) => {
+    e.preventDefault();
+    setRegSaving(true);
+    setRegError('');
+    setRegNotice('');
+    try {
+      const res = await api.post('/attendance/regularizations', regForm);
+      setRegNotice(res.data?.message || 'Missed-punch request submitted.');
+      setRegModalOpen(false);
+      setRegForm({ ...regForm, reason: '' });
+      await loadData();
+    } catch (err) {
+      setRegError(err.response?.data?.message || 'Failed to submit request.');
+    } finally {
+      setRegSaving(false);
+    }
+  };
 
   const handleExportExcel = () => {
     if (!history || history.length === 0) return;
@@ -74,24 +106,80 @@ export const MyAttendance = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between mb-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
         <div>
           <h2 className="text-lg font-bold text-slate-900">My Attendance History</h2>
           <p className="text-xs text-slate-500">Review your past punches and working hours.</p>
         </div>
 
-        {history.length > 0 && (
+        <div className="flex items-center gap-2">
           <Button
-            variant="success"
+            variant="outline"
             size="sm"
-            icon={FileSpreadsheet}
-            onClick={handleExportExcel}
-            className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-xs"
+            icon={Clock}
+            onClick={() => {
+              setRegError('');
+              setRegModalOpen(true);
+            }}
+            className="text-xs font-semibold"
           >
-            Download Excel
+            Fix Missing Punch
           </Button>
-        )}
+          {history.length > 0 && (
+            <Button
+              variant="success"
+              size="sm"
+              icon={FileSpreadsheet}
+              onClick={handleExportExcel}
+              className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-xs"
+            >
+              Download Excel
+            </Button>
+          )}
+        </div>
       </div>
+
+      {regNotice && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-3 py-2 rounded-xl text-xs font-medium">
+          {regNotice}
+        </div>
+      )}
+
+      {regularizations.length > 0 && (
+        <Card className="p-4 border-slate-200 space-y-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Missed-Punch Requests
+          </h3>
+          <div className="space-y-2">
+            {regularizations.slice(0, 5).map((r) => (
+              <div
+                key={r._id}
+                className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0"
+              >
+                <div>
+                  <span className="font-semibold text-slate-800">
+                    {r.attendanceDate} · {r.eventType}
+                  </span>
+                  <span className="text-slate-500 ml-2">
+                    ({formatTime(r.approvedTimestamp || r.requestedTimestamp)})
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                    r.status === 'APPROVED'
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : r.status === 'REJECTED'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-amber-100 text-amber-700'
+                  }`}
+                >
+                  {r.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {history.length === 0 ? (
         <Card className="p-8">
@@ -176,6 +264,75 @@ export const MyAttendance = () => {
             />
           </div>
         )}
+      </Modal>
+      {/* Missed-Punch Regularization Modal */}
+      <Modal
+        isOpen={regModalOpen}
+        onClose={() => setRegModalOpen(false)}
+        title="Request Missed Punch Fix"
+        subtitle="HR will verify your actual time and add a manual punch."
+      >
+        <form onSubmit={handleSubmitRegularization} className="space-y-3 text-xs">
+          {regError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-lg">
+              {regError}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">Date</label>
+              <input
+                type="date"
+                required
+                value={regForm.attendanceDate}
+                onChange={(e) => setRegForm({ ...regForm, attendanceDate: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">Punch Type</label>
+              <select
+                value={regForm.eventType}
+                onChange={(e) => setRegForm({ ...regForm, eventType: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+              >
+                <option value="CHECK_IN">CHECK IN</option>
+                <option value="CHECK_OUT">CHECK OUT</option>
+                <option value="BREAK_START">BREAK START</option>
+                <option value="BREAK_END">BREAK END</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">Actual Punch Time</label>
+            <input
+              type="time"
+              required
+              value={regForm.requestedTime}
+              onChange={(e) => setRegForm({ ...regForm, requestedTime: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">Reason</label>
+            <textarea
+              rows={2}
+              required
+              placeholder="e.g. Forgot to punch out / network issue at site"
+              value={regForm.reason}
+              onChange={(e) => setRegForm({ ...regForm, reason: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setRegModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={regSaving}>
+              Submit Request
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

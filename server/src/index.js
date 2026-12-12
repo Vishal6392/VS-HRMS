@@ -15,6 +15,7 @@ import { connectDB } from './config/db.js';
 import { validateSecurityEnv } from './config/securityConfig.js';
 import { seedDatabase } from './utils/seed.js';
 import { startPhotoCleanupJob } from './services/photoCleanupService.js';
+import { startDailyDigestScheduler } from './services/dailyDigestScheduler.js';
 import { syncSuperAdminFromEnv } from './utils/syncSuperAdmin.js';
 import {
   dropLegacyNonTenantIndexes,
@@ -37,6 +38,7 @@ await connectDB();
 await dropLegacyNonTenantIndexes();
 await syncSuperAdminFromEnv();
 startPhotoCleanupJob();
+startDailyDigestScheduler();
 
 // Migrate any pre-Phase-1 records or auto-seed default tenant workspace
 try {

@@ -541,3 +541,189 @@ export const runSelfieCleanup = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+export const bulkImportSalaryProfiles = async (req, res) => {
+  try {
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    if (rows.length === 0) {
+      return res.status(400).json({ success: false, message: 'No salary profile rows provided.' });
+    }
+
+    const employees = await Employee.find({ tenantId: req.tenantId }).lean();
+    const empByCode = new Map(employees.map((e) => [String(e.employeeId).toUpperCase(), e]));
+
+    let importedCount = 0;
+    let skippedCount = 0;
+    const errors = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || {};
+      const code = String(r.employeeId || '').trim().toUpperCase();
+      const emp = empByCode.get(code);
+      if (!emp) {
+        skippedCount += 1;
+        errors.push(`Row ${i + 1}: employeeId '${code}' not found.`);
+        continue;
+      }
+
+      const basePay = Number(r.basePay);
+      if (Number.isNaN(basePay) || basePay < 0) {
+        skippedCount += 1;
+        errors.push(`Row ${i + 1}: invalid basePay for ${code}.`);
+        continue;
+      }
+
+      const payType = ['MONTHLY', 'DAILY', 'HOURLY'].includes(String(r.payType || '').toUpperCase())
+        ? String(r.payType).toUpperCase()
+        : emp.staffType || 'MONTHLY';
+
+      await SalaryProfile.findOneAndUpdate(
+        { tenantId: req.tenantId, employee: emp._id },
+        {
+          $set: {
+            payType,
+            basePay,
+            hra: Number(r.hra) || 0,
+            specialAllowance: Number(r.specialAllowance) || 0,
+            overtimeHourlyRate: Number(r.overtimeHourlyRate) || 0,
+            pfEnabled: String(r.pfEnabled).toLowerCase() === 'true' || r.pfEnabled === true,
+            esiEnabled: String(r.esiEnabled).toLowerCase() === 'true' || r.esiEnabled === true,
+            ptEnabled: String(r.ptEnabled).toLowerCase() === 'true' || r.ptEnabled === true,
+            bankAccountNumber: String(r.bankAccountNumber || '').trim(),
+            ifscCode: String(r.ifscCode || '').trim().toUpperCase(),
+            upiId: String(r.upiId || '').trim(),
+            isActive: true,
+          },
+        },
+        { new: true, upsert: true }
+      );
+      importedCount += 1;
+    }
+
+    res.json({
+      success: true,
+      message: `Imported ${importedCount} salary profile(s), skipped ${skippedCount}.`,
+      data: { importedCount, skippedCount, errors },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const exportSalaryProfilesCsv = async (req, res) => {
+  try {
+    const profiles = await SalaryProfile.find({ tenantId: req.tenantId })
+      .populate('employee', 'employeeId fullName department designation')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const headers = [
+      'employeeId',
+      'fullName',
+      'department',
+      'payType',
+      'basePay',
+      'hra',
+      'specialAllowance',
+      'overtimeHourlyRate',
+      'pfEnabled',
+      'esiEnabled',
+      'ptEnabled',
+      'bankAccountNumber',
+      'ifscCode',
+      'upiId',
+    ];
+
+    const lines = [
+      headers.join(','),
+      ...profiles.map((p) =>
+        [
+          p.employee?.employeeId || '',
+          p.employee?.fullName || '',
+          p.employee?.department || '',
+          p.payType,
+          p.basePay,
+          p.hra,
+          p.specialAllowance,
+          p.overtimeHourlyRate,
+          Boolean(p.pfEnabled),
+          Boolean(p.esiEnabled),
+          Boolean(p.ptEnabled),
+          p.bankAccountNumber || '',
+          p.ifscCode || '',
+          p.upiId || '',
+        ]
+          .map(csvCell)
+          .join(',')
+      ),
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="salary-profiles-export.csv"');
+    res.send(lines.join('\n'));
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const exportRunPayoutCsv = async (req, res) => {
+  try {
+    const run = await PayrollRun.findOne({ _id: req.params.id, tenantId: req.tenantId }).lean();
+    if (!run) {
+      return res.status(404).json({ success: false, message: 'Payroll run not found.' });
+    }
+
+    const [payslips, profiles] = await Promise.all([
+      Payslip.find({ tenantId: req.tenantId, payrollRun: run._id }).sort({ employeeName: 1 }).lean(),
+      SalaryProfile.find({ tenantId: req.tenantId }).lean(),
+    ]);
+    const profileMap = new Map(profiles.map((p) => [String(p.employee), p]));
+
+    const headers = [
+      'employeeId',
+      'employeeName',
+      'department',
+      'payableDays',
+      'grossPay',
+      'totalDeductions',
+      'netPay',
+      'bankAccountNumber',
+      'ifscCode',
+      'upiId',
+      'paymentStatus',
+    ];
+
+    const lines = [
+      headers.join(','),
+      ...payslips.map((s) => {
+        const prof = profileMap.get(String(s.employee)) || {};
+        return [
+          s.employeeId,
+          s.employeeName,
+          s.department || '',
+          s.payableDays,
+          s.earnings?.grossPay || 0,
+          s.deductions?.totalDeductions || 0,
+          s.netPay || 0,
+          prof.bankAccountNumber || '',
+          prof.ifscCode || '',
+          prof.upiId || '',
+          s.paymentStatus,
+        ]
+          .map(csvCell)
+          .join(',');
+      }),
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="bank-payout-${run.year}-${String(run.month).padStart(2, '0')}.csv"`
+    );
+    res.send(lines.join('\n'));
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

@@ -23,6 +23,7 @@ import {
   Trash2,
   AlertTriangle,
   MapPin,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formatters';
@@ -482,23 +483,42 @@ export const Employees = () => {
           </p>
         </div>
 
-        {isOwnerOrHR && (
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <Button
-            variant="primary"
-            icon={UserPlus}
-            onClick={() => {
-              setFormData({
-                ...initialForm,
-                assignedShift: shifts[0]?._id || '',
-                employeeId: `EMP${Math.floor(100 + Math.random() * 900)}`,
-              });
-              setIsAddModalOpen(true);
+            variant="outline"
+            icon={Download}
+            onClick={async () => {
+              try {
+                const res = await api.get('/employees/export', { responseType: 'blob' });
+                const url = URL.createObjectURL(res.data);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'employees-export.csv';
+                a.click();
+                URL.revokeObjectURL(url);
+              } catch {}
             }}
-            className="self-start sm:self-auto shadow-sm"
           >
-            Add New Employee
+            Export CSV
           </Button>
-        )}
+          {isOwnerOrHR && (
+            <Button
+              variant="primary"
+              icon={UserPlus}
+              onClick={() => {
+                setFormData({
+                  ...initialForm,
+                  assignedShift: shifts[0]?._id || '',
+                  employeeId: `EMP${Math.floor(100 + Math.random() * 900)}`,
+                });
+                setIsAddModalOpen(true);
+              }}
+              className="shadow-sm"
+            >
+              Add New Employee
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Main Table Card */}

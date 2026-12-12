@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BrandProvider } from './context/BrandContext';
@@ -8,32 +8,32 @@ import { LanguageProvider } from './context/LanguageContext';
 import EmployeeLayout from './components/layout/EmployeeLayout';
 import AdminLayout from './components/layout/AdminLayout';
 
-// Pages
-import Login from './pages/auth/Login';
-import ForcePasswordChange from './pages/auth/ForcePasswordChange';
-import EmployeeDashboard from './pages/employee/Dashboard';
-import MyAttendance from './pages/employee/MyAttendance';
-import MyBreaks from './pages/employee/MyBreaks';
-import EmployeeLeaves from './pages/employee/Leaves';
-import MyPayslips from './pages/employee/MyPayslips';
-import Profile from './pages/employee/Profile';
+// Lazy-loaded Pages for fast initial load on slow mobile networks
+const Login = lazy(() => import('./pages/auth/Login'));
+const ForcePasswordChange = lazy(() => import('./pages/auth/ForcePasswordChange'));
+const EmployeeDashboard = lazy(() => import('./pages/employee/Dashboard'));
+const MyAttendance = lazy(() => import('./pages/employee/MyAttendance'));
+const MyBreaks = lazy(() => import('./pages/employee/MyBreaks'));
+const EmployeeLeaves = lazy(() => import('./pages/employee/Leaves'));
+const MyPayslips = lazy(() => import('./pages/employee/MyPayslips'));
+const Profile = lazy(() => import('./pages/employee/Profile'));
 
-import AdminDashboard from './pages/admin/Dashboard';
-import Employees from './pages/admin/Employees';
-import Shifts from './pages/admin/Shifts';
-import ShiftRoster from './pages/admin/ShiftRoster';
-import AttendanceLive from './pages/admin/AttendanceLive';
-import LeaveApprovals from './pages/admin/LeaveManagement';
-import Reports from './pages/admin/Reports';
-import Locations from './pages/admin/Locations';
-import AuditLogs from './pages/admin/AuditLogs';
-import AdminManagement from './pages/admin/AdminManagement';
-import CompanySettings from './pages/admin/CompanySettings';
-import BiometricDevices from './pages/admin/BiometricDevices';
-import NotificationSettings from './pages/admin/NotificationSettings';
-import PayrollManagement from './pages/admin/PayrollManagement';
-import SetupWizard from './pages/admin/SetupWizard';
-import SuperAdminConsole from './pages/superadmin/SuperAdminConsole';
+const AdminDashboard = lazy(() => import('./pages/admin/Dashboard'));
+const Employees = lazy(() => import('./pages/admin/Employees'));
+const Shifts = lazy(() => import('./pages/admin/Shifts'));
+const ShiftRoster = lazy(() => import('./pages/admin/ShiftRoster'));
+const AttendanceLive = lazy(() => import('./pages/admin/AttendanceLive'));
+const LeaveApprovals = lazy(() => import('./pages/admin/LeaveManagement'));
+const Reports = lazy(() => import('./pages/admin/Reports'));
+const Locations = lazy(() => import('./pages/admin/Locations'));
+const AuditLogs = lazy(() => import('./pages/admin/AuditLogs'));
+const AdminManagement = lazy(() => import('./pages/admin/AdminManagement'));
+const CompanySettings = lazy(() => import('./pages/admin/CompanySettings'));
+const BiometricDevices = lazy(() => import('./pages/admin/BiometricDevices'));
+const NotificationSettings = lazy(() => import('./pages/admin/NotificationSettings'));
+const PayrollManagement = lazy(() => import('./pages/admin/PayrollManagement'));
+const SetupWizard = lazy(() => import('./pages/admin/SetupWizard'));
+const SuperAdminConsole = lazy(() => import('./pages/superadmin/SuperAdminConsole'));
 
 const Router =
   typeof window !== 'undefined' && window.location.hostname.includes('github.io')
@@ -129,7 +129,14 @@ function App() {
       <BrandProvider>
         <LanguageProvider>
           <Router>
-            <Routes>
+            <Suspense
+              fallback={
+                <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500 text-xs font-medium">
+                  Loading...
+                </div>
+              }
+            >
+              <Routes>
               {/* Public Common Portal Authentication */}
               <Route path="/login" element={<Login />} />
               <Route
@@ -278,7 +285,8 @@ function App() {
               {/* Fallback Root Navigation */}
               <Route path="/" element={<RootRedirect />} />
               <Route path="*" element={<RootRedirect />} />
-            </Routes>
+              </Routes>
+            </Suspense>
           </Router>
         </LanguageProvider>
       </BrandProvider>

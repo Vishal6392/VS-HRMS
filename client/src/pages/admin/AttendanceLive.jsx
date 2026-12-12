@@ -17,6 +17,9 @@ import {
   CheckCircle,
   Loader2,
   RefreshCw,
+  Clock,
+  Check,
+  XCircle,
 } from 'lucide-react';
 import {
   formatDate,
@@ -34,6 +37,9 @@ export const AttendanceLive = () => {
 
   const [shifts, setShifts] = useState([]);
   const [attendance, setAttendance] = useState([]);
+  const [regularizations, setRegularizations] = useState([]);
+  const [editedTimes, setEditedTimes] = useState({});
+  const [regNotice, setRegNotice] = useState('');
   const [isLoading, setIsLoading] = useState(true);
 
   // Detail Modal
@@ -62,9 +68,28 @@ export const AttendanceLive = () => {
         setAttendance(res.data.data);
       }
 
-      const shiftRes = await api.get('/shifts');
+      const [shiftRes, regRes] = await Promise.all([
+        api.get('/shifts'),
+        api.get('/attendance/regularizations?status=PENDING'),
+      ]);
       if (shiftRes.data.success) {
         setShifts(shiftRes.data.data);
+      }
+      if (regRes.data.success) {
+        const list = regRes.data.data || [];
+        setRegularizations(list);
+        const initialTimes = {};
+        list.forEach((r) => {
+          const d = new Date(r.requestedTimestamp);
+          const hhmm = d.toLocaleTimeString('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+          initialTimes[r._id] = hhmm;
+        });
+        setEditedTimes(initialTimes);
       }
     } catch (err) {
       console.error('Failed to load attendance records:', err);
@@ -120,6 +145,22 @@ export const AttendanceLive = () => {
 
   const departments = Array.from(new Set(attendance.map((a) => a.employee?.department).filter(Boolean)));
 
+  const handleReviewRegularization = async (regId, action) => {
+    setRegNotice('');
+    try {
+      const res = await api.patch(`/attendance/regularizations/${regId}/review`, {
+        action,
+        ...(action === 'APPROVED' && editedTimes[regId] ? { approvedTime: editedTimes[regId] } : {}),
+      });
+      if (res.data.success) {
+        setRegNotice(res.data.message);
+        await fetchAttendance();
+      }
+    } catch (err) {
+      setRegNotice(err.response?.data?.message || 'Failed to review missed punch.');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -142,6 +183,63 @@ export const AttendanceLive = () => {
           Refresh
         </button>
       </div>
+
+      {/* Pending Missed-Punch Regularization Queue (HR can edit time & approve as Manual Punch) */}
+      {(regularizations.length > 0 || regNotice) && (
+        <Card className="p-4 border-amber-200 bg-amber-50/40 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-600" />
+              Missed-Punch Regularization Requests ({regularizations.length})
+            </h2>
+          </div>
+          {regNotice && (
+            <div className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
+              {regNotice}
+            </div>
+          )}
+          <div className="space-y-2">
+            {regularizations.map((r) => (
+              <div
+                key={r._id}
+                className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <div className="font-bold text-slate-900">
+                    {r.employee?.fullName || r.employeeId} ({r.employeeId}) — {r.eventType}
+                  </div>
+                  <div className="text-slate-500 mt-0.5">
+                    Date: <span className="font-mono font-semibold">{r.attendanceDate}</span> · Reason: {r.reason}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-[11px] font-semibold text-slate-500">Verify / Edit Time:</label>
+                  <input
+                    type="time"
+                    value={editedTimes[r._id] || ''}
+                    onChange={(e) => setEditedTimes({ ...editedTimes, [r._id]: e.target.value })}
+                    className="px-2 py-1 border border-slate-300 rounded-lg font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleReviewRegularization(r._id, 'APPROVED')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Approve (Manual Punch)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReviewRegularization(r._id, 'REJECTED')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Filter Toolbar */}
       <Card className="p-4 border-slate-200">
