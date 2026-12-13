@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import morgan from 'morgan';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 
 import { notFound, errorHandler } from './middleware/errorHandler.js';
@@ -144,8 +145,26 @@ export const createApp = () => {
     return next();
   });
 
-  // Serve Vite client build from client/dist
+  // Direct Android APK download (redirects to ANDROID_APK_URL if configured, else serves bundled APK)
   const clientDistPath = path.resolve(__dirname, '../../client/dist');
+  const clientPublicPath = path.resolve(__dirname, '../../client/public');
+
+  app.get('/downloads/GridNest-HRMS.apk', (req, res) => {
+    const externalUrl = (process.env.ANDROID_APK_URL || '').trim();
+    if (externalUrl) {
+      return res.redirect(302, externalUrl);
+    }
+    const distApk = path.join(clientDistPath, 'downloads', 'GridNest-HRMS.apk');
+    const pubApk = path.join(clientPublicPath, 'downloads', 'GridNest-HRMS.apk');
+    const apkPath = fs.existsSync(distApk) ? distApk : pubApk;
+    if (!fs.existsSync(apkPath)) {
+      return res.status(404).json({ success: false, message: 'Android APK package not found.' });
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    return res.download(apkPath, 'GridNest-HRMS.apk');
+  });
+
+  // Serve Vite client build from client/dist
   const assetsDistPath = path.resolve(clientDistPath, 'assets');
 
   app.use('/assets', express.static(assetsDistPath));
@@ -156,7 +175,7 @@ export const createApp = () => {
     if (req.originalUrl.startsWith('/api')) {
       return next();
     }
-    if (/\.(js|css|png|jpg|jpeg|gif|svg|ico|json|woff2?|map)$/i.test(req.path)) {
+    if (/\.(js|css|png|jpg|jpeg|gif|svg|ico|json|apk|woff2?|map)$/i.test(req.path)) {
       return res.status(404).end();
     }
     res.sendFile(path.join(clientDistPath, 'index.html'), (err) => {

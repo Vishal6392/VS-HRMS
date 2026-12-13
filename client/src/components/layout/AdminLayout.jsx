@@ -23,11 +23,13 @@ import {
   BellRing,
   IndianRupee,
   Rocket,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useBrand } from '../../context/BrandContext';
 import { useLanguage } from '../../context/LanguageContext';
 import NotificationBell from '../common/NotificationBell';
+import { APK_DOWNLOAD_URL, getDeviceAppEnvironment } from '../../utils/appInstall';
 
 export const AdminLayout = () => {
   const {
@@ -189,6 +191,20 @@ export const AdminLayout = () => {
               <LogOut className="w-4 h-4" />
             </button>
           </div>
+          {(() => {
+            const { isStandalone, isIos } = getDeviceAppEnvironment();
+            if (isStandalone || isIos) return null;
+            return (
+              <a
+                href={APK_DOWNLOAD_URL}
+                download="GridNest-HRMS.apk"
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800 hover:bg-brand-600 text-slate-200 hover:text-white text-xs font-semibold transition-colors border border-slate-700"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Android App (.apk)
+              </a>
+            );
+          })()}
           {branding?.showPoweredByGridNest !== false && (
             <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-800/80 text-center">
               {t('poweredByGridNest')}

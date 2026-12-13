@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gridnest-hrms-shell-v3';
+const CACHE_NAME = 'gridnest-hrms-shell-v4';
 const SHELL_URLS = [
   '/',
   '/index.html',
@@ -34,7 +34,8 @@ self.addEventListener('fetch', (event) => {
   if (
     url.pathname.startsWith('/api') ||
     url.pathname.startsWith('/iclock') ||
-    url.pathname.startsWith('/.well-known')
+    url.pathname.startsWith('/.well-known') ||
+    url.pathname.startsWith('/downloads')
   ) {
     return;
   }

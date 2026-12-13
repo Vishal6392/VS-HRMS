@@ -234,9 +234,20 @@ test('Phase 5: 5-Step Setup Wizard, Bulk Shift/Employee Import, Tenant Backup Dr
     `Company audit logs leaked platform logs: ${JSON.stringify(leakedPlatformLogs)}`
   );
 
-  // 6. Verify PWA manifest, service worker, and icon exist in client/public
+  // 6. Verify PWA manifest, service worker, brand icons, and APK download endpoint
   const publicDir = path.resolve(process.cwd(), '../client/public');
   assert.ok(fs.existsSync(path.join(publicDir, 'manifest.webmanifest')));
   assert.ok(fs.existsSync(path.join(publicDir, 'sw.js')));
   assert.ok(fs.existsSync(path.join(publicDir, 'icon.svg')));
+  assert.ok(fs.existsSync(path.join(publicDir, 'gridnest-logo.png')));
+  assert.ok(fs.existsSync(path.join(publicDir, 'icon-192.png')));
+  assert.ok(fs.existsSync(path.join(publicDir, 'icon-512.png')));
+  assert.ok(fs.existsSync(path.join(publicDir, 'downloads', 'GridNest-HRMS.apk')));
+
+  const rootUrl = baseUrl.replace(/\/api$/, '');
+  const apkRes = await fetch(`${rootUrl}/downloads/GridNest-HRMS.apk`);
+  assert.equal(apkRes.status, 200);
+  assert.match(apkRes.headers.get('content-type') || '', /android\.package-archive/i);
+  const apkBuf = await apkRes.arrayBuffer();
+  assert.ok(apkBuf.byteLength > 1000000, 'Expected valid non-empty APK binary');
 });

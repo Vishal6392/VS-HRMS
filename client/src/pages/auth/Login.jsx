@@ -13,12 +13,15 @@ import {
   X,
   Globe,
   Hash,
+  Smartphone,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useBrand } from '../../context/BrandContext';
 import { useLanguage } from '../../context/LanguageContext';
 import api from '../../api/axios';
 import Button from '../../components/common/Button';
+import { APK_DOWNLOAD_URL, getDeviceAppEnvironment } from '../../utils/appInstall';
 
 export const Login = () => {
   const { login } = useAuth();
@@ -430,6 +433,36 @@ export const Login = () => {
             </div>
           )}
         </div>
+
+        {(() => {
+          const { isStandalone, isIos } = getDeviceAppEnvironment();
+          if (isStandalone || isIos) return null;
+          return (
+            <div className="mt-4 bg-white/80 backdrop-blur rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-800 truncate">
+                    Android Mobile App (.apk)
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">
+                    Allow &quot;Install unknown apps&quot; in Chrome if prompted
+                  </div>
+                </div>
+              </div>
+              <a
+                href={APK_DOWNLOAD_URL}
+                download="GridNest-HRMS.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-brand-600 text-white text-xs font-semibold shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download APK
+              </a>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Forgot Password Modal */}
