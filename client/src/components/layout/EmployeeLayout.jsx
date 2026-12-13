@@ -100,9 +100,11 @@ export const EmployeeLayout = () => {
                 className="w-10 h-10 rounded-xl object-contain bg-white p-1 border border-slate-200 shadow-xs"
               />
             ) : (
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white shadow-sm">
-                <Building2 className="w-5 h-5" />
-              </div>
+              <img
+                src="/gridnest-mark.png"
+                alt={portalTitle}
+                className="w-10 h-10 rounded-xl object-contain bg-white p-1 border border-slate-200 shadow-xs"
+              />
             )}
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-brand-600">

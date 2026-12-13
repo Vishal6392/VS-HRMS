@@ -1,7 +1,7 @@
 export const TRANSLATIONS = {
   en: {
     brandDefault: 'GridNest HRMS',
-    loginTaglineDefault: 'Attendance & Workforce Management Portal',
+    loginTaglineDefault: 'Smarter Workforce. Better Management.',
     commonLinkNote: 'Single Common Portal Sign-In',
     companyCodeOptional: 'Company Code (Optional)',
     companyCodeHint: 'Required only if your login exists in multiple companies, or to preview company logo',

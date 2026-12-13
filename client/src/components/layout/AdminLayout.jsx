@@ -103,9 +103,7 @@ export const AdminLayout = () => {
           {branding?.logoUrl ? (
             <img src={branding.logoUrl} alt={portalTitle} className="w-8 h-8 rounded-lg object-contain bg-white p-0.5" />
           ) : (
-            <div className="w-8 h-8 rounded-lg bg-brand-600 flex items-center justify-center text-white shrink-0">
-              <Building2 className="w-4 h-4" />
-            </div>
+            <img src="/gridnest-mark.png" alt={portalTitle} className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 shrink-0" />
           )}
           <span className="font-bold text-sm tracking-wide truncate">{portalTitle}</span>
         </div>
@@ -138,9 +136,7 @@ export const AdminLayout = () => {
           {branding?.logoUrl ? (
             <img src={branding.logoUrl} alt={portalTitle} className="w-9 h-9 rounded-xl object-contain bg-white p-1 shrink-0" />
           ) : (
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-brand-500 flex items-center justify-center text-white shadow-md shrink-0">
-              <Shield className="w-5 h-5" />
-            </div>
+            <img src="/gridnest-mark.png" alt={portalTitle} className="w-9 h-9 rounded-xl object-contain bg-white p-1 shrink-0 shadow-md" />
           )}
           <div className="truncate">
             <h1 className="text-sm font-bold text-white tracking-wide truncate">{portalTitle}</h1>

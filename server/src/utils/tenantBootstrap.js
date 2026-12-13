@@ -246,9 +246,9 @@ export const ensureTenantSidecars = async (tenant, brandingInput = {}, featuresI
         tenantId,
         appName: brandingInput.appName || tenant.name || 'GridNest HRMS',
         logoUrl: brandingInput.logoUrl || '',
-        primaryColor: brandingInput.primaryColor || '#4F46E5',
+        primaryColor: brandingInput.primaryColor || '#0269D9',
         accentColor: brandingInput.accentColor || '#0F172A',
-        loginTagline: brandingInput.loginTagline || 'Attendance & Workforce Management Portal',
+        loginTagline: brandingInput.loginTagline || 'Smarter Workforce. Better Management.',
         emailHeaderText: brandingInput.emailHeaderText || tenant.name || 'GridNest HRMS',
         showPoweredByGridNest: !allowWhiteLabelDefault
           ? true
@@ -434,7 +434,7 @@ export const ensureDefaultTenant = async () => {
       defaultLanguage: 'en',
       branding: {
         appName: 'GridNest HRMS',
-        loginTagline: 'Attendance & Workforce Management Portal',
+        loginTagline: 'Smarter Workforce. Better Management.',
         showPoweredByGridNest: true,
       },
       features: { whatsappAlerts: false },

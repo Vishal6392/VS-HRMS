@@ -6,9 +6,9 @@ const BrandContext = createContext(null);
 const DEFAULT_BRANDING = {
   appName: 'GridNest HRMS',
   logoUrl: '',
-  primaryColor: '#4F46E5',
+  primaryColor: '#0269D9',
   accentColor: '#0F172A',
-  loginTagline: 'Attendance & Workforce Management Portal',
+  loginTagline: 'Smarter Workforce. Better Management.',
   emailHeaderText: 'GridNest HRMS',
   showPoweredByGridNest: true,
 };

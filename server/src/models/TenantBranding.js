@@ -20,17 +20,17 @@ const tenantBrandingSchema = new mongoose.Schema(
     },
     primaryColor: {
       type: String,
-      default: '#4F46E5',
+      default: '#0269D9',
       trim: true,
     },
     accentColor: {
       type: String,
-      default: '#4338CA',
+      default: '#0F172A',
       trim: true,
     },
     loginTagline: {
       type: String,
-      default: 'Attendance, Shifts & Workforce Portal',
+      default: 'Smarter Workforce. Better Management.',
       trim: true,
     },
     emailHeaderText: {

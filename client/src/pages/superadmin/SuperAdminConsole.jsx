@@ -452,12 +452,14 @@ export const SuperAdminConsole = () => {
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-brand-600 flex items-center justify-center shadow-md">
-              <ShieldCheck className="w-5 h-5 text-white" />
-            </div>
+            <img
+              src="/gridnest-mark.png"
+              alt="GridNest HRMS"
+              className="w-10 h-10 rounded-xl object-contain bg-white p-1 shadow-md shrink-0"
+            />
             <div>
               <h1 className="text-sm font-bold tracking-wide">GridNest Platform Console</h1>
-              <p className="text-[11px] text-slate-400">Multi-Tenant SaaS Control Plane</p>
+              <p className="text-[11px] text-slate-400">Smarter Workforce. Better Management.</p>
             </div>
           </div>
 

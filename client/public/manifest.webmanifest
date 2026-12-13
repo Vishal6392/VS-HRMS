@@ -2,7 +2,7 @@
   "id": "/",
   "name": "GridNest HRMS",
   "short_name": "GridNest",
-  "description": "Attendance, Shifts, Leave & Payroll Workforce Portal",
+  "description": "Smarter Workforce. Better Management. Attendance, Shifts, Leave & Payroll Portal.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -10,8 +10,8 @@
   "dir": "ltr",
   "lang": "en",
   "categories": ["business", "productivity"],
-  "theme_color": "#4f46e5",
-  "background_color": "#141519",
+  "theme_color": "#0269d9",
+  "background_color": "#ffffff",
   "icons": [
     {
       "src": "/icon-192.png",
@@ -30,12 +30,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
     }
   ]
 }

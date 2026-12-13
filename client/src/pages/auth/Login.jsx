@@ -265,22 +265,40 @@ export const Login = () => {
         {/* Logo and Heading */}
         <div className="text-center mb-7">
           {branding?.logoUrl ? (
-            <img
-              src={branding.logoUrl}
-              alt={branding.appName}
-              className="w-16 h-16 rounded-2xl object-contain bg-white p-1.5 mx-auto shadow-md border border-slate-200 mb-3"
-            />
+            <>
+              <img
+                src={branding.logoUrl}
+                alt={branding.appName}
+                className="w-16 h-16 rounded-2xl object-contain bg-white p-1.5 mx-auto shadow-md border border-slate-200 mb-3"
+              />
+              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+                {branding?.appName || t('brandDefault')}
+              </h1>
+              <p className="text-sm text-slate-500 mt-1">
+                {branding?.loginTagline || t('loginTaglineDefault')}
+              </p>
+            </>
+          ) : companyPreviewName ? (
+            <>
+              <img
+                src="/gridnest-mark.png"
+                alt={branding?.appName || t('brandDefault')}
+                className="w-16 h-16 rounded-2xl object-contain bg-white p-1.5 mx-auto shadow-md border border-slate-200 mb-3"
+              />
+              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+                {branding?.appName || t('brandDefault')}
+              </h1>
+              <p className="text-sm text-slate-500 mt-1">
+                {branding?.loginTagline || t('loginTaglineDefault')}
+              </p>
+            </>
           ) : (
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white mx-auto shadow-md mb-3">
-              <Building2 className="w-7 h-7" />
-            </div>
+            <img
+              src="/gridnest-logo.png"
+              alt="GridNest HRMS — Smarter Workforce. Better Management."
+              className="h-24 sm:h-28 w-auto max-w-full object-contain mx-auto mb-1"
+            />
           )}
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {branding?.appName || t('brandDefault')}
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            {branding?.loginTagline || t('loginTaglineDefault')}
-          </p>
           {companyPreviewName && (
             <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-100 text-brand-700">
               {companyPreviewName} ({companyCode})

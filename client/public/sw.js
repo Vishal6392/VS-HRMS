@@ -1,12 +1,13 @@
-const CACHE_NAME = 'gridnest-hrms-shell-v2';
+const CACHE_NAME = 'gridnest-hrms-shell-v3';
 const SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/gridnest-logo.png',
+  '/gridnest-mark.png',
   '/icon-192.png',
   '/icon-512.png',
   '/apple-touch-icon.png',
-  '/icon.svg',
 ];
 
 self.addEventListener('install', (event) => {
