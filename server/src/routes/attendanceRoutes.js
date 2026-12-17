@@ -8,6 +8,7 @@ import {
   getAllAttendance,
   getAttendanceDetail,
   adjustAttendance,
+  recordAdminManualPunch,
 } from '../controllers/attendanceController.js';
 import {
   createRegularizationRequest,
@@ -37,6 +38,7 @@ router.get('/my-history', getMyAttendanceHistory);
 router.get('/all', requireTenantAdmin, getAllAttendance);
 router.get('/detail/:id', getAttendanceDetail); // Available to admin (in-scope) or employee owner
 router.put('/adjust/:id', requireTenantAdmin, adjustAttendance);
+router.post('/manual-punch', requireTenantAdmin, recordAdminManualPunch);
 
 // Missed-Punch Regularization (Employee submit + HR time-edit & approval)
 router.post('/regularizations', createRegularizationRequest);

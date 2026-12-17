@@ -11,6 +11,7 @@ import { logAudit } from '../services/auditService.js';
 import { escapeRegex } from '../utils/regex.js';
 import { isPasswordAcceptable } from '../config/securityConfig.js';
 import { assertTenantQuota } from '../utils/tenantQuota.js';
+import { isValidFaceDescriptor, normalizeFaceDescriptor } from '../utils/faceMath.js';
 import {
   COMPANY_ADMIN_ROLES,
   getScopedEmployeeIdsForAreaManager,
@@ -692,6 +693,226 @@ export const adminResetEmployeePassword = async (req, res) => {
     res.json({
       success: true,
       message: `Password successfully updated for ${employee.fullName}.`,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const resolveSelfEmployeeDoc = async (req, extraSelect = '') => {
+  const empId = req.user.employee?._id || req.user.employee;
+  let query = empId ? Employee.findOne({ _id: empId, tenantId: req.tenantId }) : null;
+  if (query && extraSelect) query = query.select(extraSelect);
+  let employee = query ? await query : null;
+
+  if (!employee) {
+    let fallback = Employee.findOne({
+      tenantId: req.tenantId,
+      $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
+    });
+    if (extraSelect) fallback = fallback.select(extraSelect);
+    employee = await fallback;
+  }
+  return employee;
+};
+
+export const getMyFaceProfile = async (req, res) => {
+  try {
+    const employee = await resolveSelfEmployeeDoc(req, '+faceDescriptor');
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee profile not found.' });
+    }
+    res.json({
+      success: true,
+      data: {
+        employeeId: employee.employeeId,
+        fullName: employee.fullName,
+        faceEnrolled: Boolean(employee.faceEnrolled && employee.faceDescriptor?.length === 128),
+        faceLockStatus: employee.faceLockStatus || 'UNENROLLED',
+        faceEnrolledAt: employee.faceEnrolledAt || null,
+        faceDescriptor: employee.faceDescriptor?.length === 128 ? employee.faceDescriptor : [],
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const enrollMyFace = async (req, res) => {
+  try {
+    const { descriptor, samplePhoto = '' } = req.body;
+    if (!isValidFaceDescriptor(descriptor)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_FACE_DESCRIPTOR',
+        message: 'A valid 128-point live face vector is required for enrollment.',
+      });
+    }
+
+    const employee = await resolveSelfEmployeeDoc(req, '+faceDescriptor +faceSamplePhoto');
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee profile not found.' });
+    }
+
+    if (employee.faceEnrolled && employee.faceDescriptor?.length === 128) {
+      return res.status(403).json({
+        success: false,
+        code: 'FACE_ALREADY_LOCKED',
+        message: 'Your face profile is already locked. Only Company Owner or HR Admin can reset it.',
+      });
+    }
+
+    employee.faceEnrolled = true;
+    employee.faceDescriptor = normalizeFaceDescriptor(descriptor);
+    employee.faceSamplePhoto = samplePhoto ? String(samplePhoto).slice(0, 120000) : '';
+    employee.faceEnrolledAt = new Date();
+    employee.faceEnrolledBy = req.user._id;
+    employee.faceLockStatus = 'ENROLLED';
+    await employee.save();
+
+    await logAudit({
+      req,
+      action: 'EMPLOYEE_FACE_ENROLLED',
+      targetModel: 'Employee',
+      targetId: employee._id,
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `First-time face lock enrolled by employee ${employee.fullName}`,
+    });
+
+    res.json({
+      success: true,
+      message: 'Your face profile has been registered and locked successfully.',
+      data: {
+        faceEnrolled: true,
+        faceLockStatus: employee.faceLockStatus,
+        faceEnrolledAt: employee.faceEnrolledAt,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getEmployeeFaceProfile = async (req, res) => {
+  try {
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId }).select(
+      '+faceDescriptor +faceSamplePhoto'
+    );
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your area scope.' });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        _id: employee._id,
+        employeeId: employee.employeeId,
+        fullName: employee.fullName,
+        faceEnrolled: Boolean(employee.faceEnrolled && employee.faceDescriptor?.length === 128),
+        faceLockStatus: employee.faceLockStatus || 'UNENROLLED',
+        faceEnrolledAt: employee.faceEnrolledAt || null,
+        faceSamplePhoto: employee.faceSamplePhoto || '',
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const adminEnrollEmployeeFace = async (req, res) => {
+  try {
+    const { descriptor, samplePhoto = '' } = req.body;
+    if (!isValidFaceDescriptor(descriptor)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_FACE_DESCRIPTOR',
+        message: 'A clear frontal face photo or camera capture is required to extract a valid face template.',
+      });
+    }
+
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId }).select(
+      '+faceDescriptor +faceSamplePhoto'
+    );
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your area scope.' });
+    }
+
+    employee.faceEnrolled = true;
+    employee.faceDescriptor = normalizeFaceDescriptor(descriptor);
+    employee.faceSamplePhoto = samplePhoto ? String(samplePhoto).slice(0, 120000) : '';
+    employee.faceEnrolledAt = new Date();
+    employee.faceEnrolledBy = req.user._id;
+    employee.faceLockStatus = 'ENROLLED';
+    await employee.save();
+
+    await logAudit({
+      req,
+      action: 'ADMIN_EMPLOYEE_FACE_ENROLLED',
+      targetModel: 'Employee',
+      targetId: employee._id,
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `Admin enrolled/updated face lock for ${employee.fullName}`,
+    });
+
+    res.json({
+      success: true,
+      message: `Face lock enrolled for ${employee.fullName}.`,
+      data: {
+        _id: employee._id,
+        faceEnrolled: true,
+        faceLockStatus: employee.faceLockStatus,
+        faceEnrolledAt: employee.faceEnrolledAt,
+        faceSamplePhoto: employee.faceSamplePhoto,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const adminResetEmployeeFace = async (req, res) => {
+  try {
+    const employee = await Employee.findOne({ _id: req.params.id, tenantId: req.tenantId }).select(
+      '+faceDescriptor +faceSamplePhoto'
+    );
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Employee outside your area scope.' });
+    }
+
+    employee.faceEnrolled = false;
+    employee.faceDescriptor = [];
+    employee.faceSamplePhoto = '';
+    employee.faceEnrolledAt = null;
+    employee.faceEnrolledBy = null;
+    employee.faceLockStatus = 'RESET_REQUIRED';
+    await employee.save();
+
+    await logAudit({
+      req,
+      action: 'ADMIN_EMPLOYEE_FACE_RESET',
+      targetModel: 'Employee',
+      targetId: employee._id,
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `Admin reset face lock for ${employee.fullName}; employee can enroll again on next punch or admin setup`,
+    });
+
+    res.json({
+      success: true,
+      message: `Face lock reset for ${employee.fullName}. Next setup will lock their new face.`,
+      data: {
+        _id: employee._id,
+        faceEnrolled: false,
+        faceLockStatus: employee.faceLockStatus,
+      },
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

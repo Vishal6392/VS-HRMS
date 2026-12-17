@@ -392,3 +392,299 @@ test('White-label Plan Sync & Per-Tenant Quota/Module Overrides', async () => {
   assert.equal(resetRes.data.data.features.biometricSync, false);
   assert.equal(resetRes.data.data.features.allowWhiteLabel, false);
 });
+
+test('Mobile Face Lock: First-Time Lock, Proxy Blocking & Admin Face Reset/Enroll Control', async () => {
+  const saLogin = await apiCall('/auth/login', {
+    method: 'POST',
+    body: { identifier: process.env.SUPERADMIN_EMAIL, password: process.env.SUPERADMIN_PASSWORD },
+  });
+  assert.equal(saLogin.status, 200);
+  const saToken = saLogin.data.token;
+
+  const tenantRes = await apiCall('/superadmin/tenants', {
+    method: 'POST',
+    token: saToken,
+    body: {
+      name: 'FaceGuard Logistics',
+      companyCode: 'FACE1',
+      planCode: 'PRO',
+      ownerName: 'Anita Owner',
+      ownerEmail: 'anita@face1.test',
+      ownerPassword: 'TempOwner#1234',
+      features: {
+        faceRecognition: true,
+        geofenceVerification: false,
+        selfieVerification: true,
+      },
+    },
+  });
+  assert.equal(tenantRes.status, 201);
+  assert.equal(tenantRes.data.data.features.faceRecognition, true);
+
+  const ownerAuth = await loginAndCompleteFirstChange(
+    'anita@face1.test',
+    'TempOwner#1234',
+    'AnitaStrong#2026!',
+    'FACE1'
+  );
+  const ownerToken = ownerAuth.token;
+
+  const shiftsRes = await apiCall('/shifts', { token: ownerToken });
+  const shiftId = shiftsRes.data.data[0]._id;
+
+  const empCreate = await apiCall('/employees', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      employeeId: 'FG001',
+      fullName: 'Vikram Field',
+      mobile: '9876543210',
+      email: 'vikram@face1.test',
+      department: 'Field Sales',
+      designation: 'Executive',
+      joiningDate: '2026-01-01',
+      assignedShift: shiftId,
+      password: 'TempEmp#001',
+    },
+  });
+  assert.equal(empCreate.status, 201);
+  const empMongoId = empCreate.data.data._id;
+
+  const empAuth = await loginAndCompleteFirstChange(
+    'vikram@face1.test',
+    'TempEmp#001',
+    'VikramStrong#2026!',
+    'FACE1'
+  );
+
+  const personAVec = Array.from({ length: 128 }, (_, i) => Number((0.15 + (i % 5) * 0.02).toFixed(4)));
+  const personASlightlyNoisy = personAVec.map((v, i) => Number((v + (i % 2 === 0 ? 0.01 : -0.01)).toFixed(4)));
+  const personBVec = Array.from({ length: 128 }, (_, i) => Number((0.45 - (i % 4) * 0.04).toFixed(4)));
+  const dummyPhoto = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==';
+
+  // 1. Punch without face vector must fail
+  const missingFacePunch = await apiCall('/attendance/punch', {
+    method: 'POST',
+    token: empAuth.token,
+    body: {
+      eventType: 'CHECK_IN',
+      latitude: 28.6139,
+      longitude: 77.209,
+      accuracy: 10,
+      photoUrl: dummyPhoto,
+    },
+  });
+  assert.equal(missingFacePunch.status, 400);
+  assert.equal(missingFacePunch.data.code, 'FACE_VERIFICATION_REQUIRED');
+
+  // 2. First punch with valid vector + liveness locks face automatically
+  const firstEnrollPunch = await apiCall('/attendance/punch', {
+    method: 'POST',
+    token: empAuth.token,
+    body: {
+      eventType: 'CHECK_IN',
+      latitude: 28.6139,
+      longitude: 77.209,
+      accuracy: 10,
+      photoUrl: dummyPhoto,
+      faceDescriptor: personAVec,
+      livenessVerified: true,
+    },
+  });
+  assert.equal(firstEnrollPunch.status, 200, JSON.stringify(firstEnrollPunch.data));
+
+  const profAfter = await apiCall('/employees/me/face-profile', { token: empAuth.token });
+  assert.equal(profAfter.data.data.faceEnrolled, true);
+  assert.equal(profAfter.data.data.faceLockStatus, 'ENROLLED');
+
+  // 3. Employee cannot overwrite locked face by themselves
+  const selfOverwrite = await apiCall('/employees/me/face-enroll', {
+    method: 'POST',
+    token: empAuth.token,
+    body: { descriptor: personBVec },
+  });
+  assert.equal(selfOverwrite.status, 403);
+  assert.equal(selfOverwrite.data.code, 'FACE_ALREADY_LOCKED');
+
+  // 4. Proxy punch with different person's vector must be blocked (403 FACE_MISMATCH)
+  const proxyPunch = await apiCall('/attendance/punch', {
+    method: 'POST',
+    token: empAuth.token,
+    body: {
+      eventType: 'CHECK_OUT',
+      latitude: 28.6139,
+      longitude: 77.209,
+      accuracy: 10,
+      photoUrl: dummyPhoto,
+      faceDescriptor: personBVec,
+      livenessVerified: true,
+    },
+  });
+  assert.equal(proxyPunch.status, 403);
+  assert.equal(proxyPunch.data.code, 'FACE_MISMATCH');
+
+  // 5. Same employee with slight lighting variation checks out cleanly
+  const validCheckout = await apiCall('/attendance/punch', {
+    method: 'POST',
+    token: empAuth.token,
+    body: {
+      eventType: 'CHECK_OUT',
+      latitude: 28.6139,
+      longitude: 77.209,
+      accuracy: 10,
+      photoUrl: dummyPhoto,
+      faceDescriptor: personASlightlyNoisy,
+      livenessVerified: true,
+    },
+  });
+  assert.equal(validCheckout.status, 200, JSON.stringify(validCheckout.data));
+
+  // 6. Admin resets employee face lock, then enrolls new face vector cleanly
+  const resetFaceRes = await apiCall(`/employees/${empMongoId}/face-reset`, {
+    method: 'POST',
+    token: ownerToken,
+  });
+  assert.equal(resetFaceRes.status, 200);
+  assert.equal(resetFaceRes.data.data.faceEnrolled, false);
+  assert.equal(resetFaceRes.data.data.faceLockStatus, 'RESET_REQUIRED');
+
+  const adminEnrollRes = await apiCall(`/employees/${empMongoId}/face-enroll`, {
+    method: 'POST',
+    token: ownerToken,
+    body: { descriptor: personBVec, samplePhoto: dummyPhoto },
+  });
+  assert.equal(adminEnrollRes.status, 200);
+  assert.equal(adminEnrollRes.data.data.faceEnrolled, true);
+  assert.equal(adminEnrollRes.data.data.faceLockStatus, 'ENROLLED');
+
+  // 7. Admin/HR Manual Punch (Full Check-In + Check-Out Pair) + Area Manager Scoping
+  const manDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+  const missingReason = await apiCall('/attendance/manual-punch', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      employeeId: empMongoId,
+      attendanceDate: manDate,
+      mode: 'CHECK_IN_OUT',
+      checkInTime: '09:15',
+      checkOutTime: '18:15',
+    },
+  });
+  assert.equal(missingReason.status, 400);
+
+  const manualPair = await apiCall('/attendance/manual-punch', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      employeeId: empMongoId,
+      attendanceDate: manDate,
+      mode: 'CHECK_IN_OUT',
+      checkInTime: '09:15',
+      checkOutTime: '18:15',
+      reason: 'Employee phone crashed at field site',
+    },
+  });
+  assert.equal(manualPair.status, 201, JSON.stringify(manualPair.data));
+  assert.equal(manualPair.data.data.events.length, 2);
+  assert.equal(manualPair.data.data.events[0].punchSource, 'MANUAL');
+  assert.equal(manualPair.data.data.events[1].punchSource, 'MANUAL');
+  assert.equal(manualPair.data.data.summary.workingHours, 9);
+
+  const manualAudit = await AuditLog.findOne({
+    action: 'ADMIN_MANUAL_PUNCH',
+    'targetRecord.id': String(manualPair.data.data.events[0]._id),
+  }).lean();
+  assert.ok(manualAudit, 'Expected ADMIN_MANUAL_PUNCH audit log');
+
+  // Area Manager scoping test: create two locations, assign Area Manager ONLY to locA, employee to locB
+  const locARes = await apiCall('/locations', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      locationName: 'North Hub',
+      locationCode: 'NORTH',
+      address: '12 North Ring Road, Delhi',
+      latitude: 28.61,
+      longitude: 77.21,
+      allowedRadiusMeters: 200,
+    },
+  });
+  const locBRes = await apiCall('/locations', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      locationName: 'South Hub',
+      locationCode: 'SOUTH',
+      address: '45 South Extension, Delhi',
+      latitude: 28.5,
+      longitude: 77.15,
+      allowedRadiusMeters: 200,
+    },
+  });
+  assert.equal(locARes.status, 201);
+  assert.equal(locBRes.status, 201);
+
+  await apiCall(`/employees/${empMongoId}`, {
+    method: 'PUT',
+    token: ownerToken,
+    body: { primaryLocationId: locBRes.data.data._id },
+  });
+
+  const mgrRes = await apiCall('/admin-users', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      name: 'North Area Mgr',
+      email: 'northmgr@face1.test',
+      password: 'NorthMgrStrong#2026!',
+      accessRole: 'AREA_MANAGER',
+      managedLocationIds: [locARes.data.data._id],
+    },
+  });
+  assert.equal(mgrRes.status, 201, JSON.stringify(mgrRes.data));
+
+  const mgrAuth = await loginAndCompleteFirstChange(
+    'northmgr@face1.test',
+    'NorthMgrStrong#2026!',
+    'NorthMgrNext#2026!',
+    'FACE1'
+  );
+
+  // Out-of-scope employee manual punch must be blocked with 403
+  const outScopePunch = await apiCall('/attendance/manual-punch', {
+    method: 'POST',
+    token: mgrAuth.token,
+    body: {
+      employeeId: empMongoId,
+      attendanceDate: manDate,
+      mode: 'SINGLE',
+      eventType: 'CHECK_IN',
+      punchTime: '09:00',
+      reason: 'Cross-area test',
+    },
+  });
+  assert.equal(outScopePunch.status, 403);
+
+  // Reassign employee into Area Manager's managed location -> allowed!
+  await apiCall(`/employees/${empMongoId}`, {
+    method: 'PUT',
+    token: ownerToken,
+    body: { primaryLocationId: locARes.data.data._id },
+  });
+  const manDate2 = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const inScopePunch = await apiCall('/attendance/manual-punch', {
+    method: 'POST',
+    token: mgrAuth.token,
+    body: {
+      employeeId: empMongoId,
+      attendanceDate: manDate2,
+      mode: 'SINGLE',
+      eventType: 'CHECK_IN',
+      punchTime: '09:05',
+      reason: 'Verified arrival at North Hub',
+    },
+  });
+  assert.equal(inScopePunch.status, 201, JSON.stringify(inScopePunch.data));
+  assert.equal(inScopePunch.data.data.events[0].punchSource, 'MANUAL');
+});

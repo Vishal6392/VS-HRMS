@@ -37,6 +37,7 @@ const FEATURE_KEYS = [
   'whatsappAlerts',
   'biometricSync',
   'selfieVerification',
+  'faceRecognition',
   'geofenceVerification',
   'locationQrPunch',
   'bilingualUi',

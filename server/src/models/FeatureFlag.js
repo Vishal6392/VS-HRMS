@@ -14,6 +14,7 @@ const featureFlagSchema = new mongoose.Schema(
     whatsappAlerts: { type: Boolean, default: false }, // Opt-in add-on (OFF by default)
     biometricSync: { type: Boolean, default: false },
     selfieVerification: { type: Boolean, default: true },
+    faceRecognition: { type: Boolean, default: false },
     geofenceVerification: { type: Boolean, default: true },
     locationQrPunch: { type: Boolean, default: false },
     bilingualUi: { type: Boolean, default: true },

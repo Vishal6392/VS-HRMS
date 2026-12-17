@@ -6,6 +6,7 @@ import StatusBadge from '../../components/common/StatusBadge';
 import Modal from '../../components/common/Modal';
 import AttendanceTimeline from '../../components/attendance/AttendanceTimeline';
 import EmptyState from '../../components/common/EmptyState';
+import ManualPunchModal from '../../components/admin/ManualPunchModal';
 import {
   Calendar,
   Search,
@@ -20,6 +21,7 @@ import {
   Clock,
   Check,
   XCircle,
+  PlusCircle,
 } from 'lucide-react';
 import {
   formatDate,
@@ -53,6 +55,8 @@ export const AttendanceLive = () => {
   const [adjustReason, setAdjustReason] = useState('');
   const [isAdjusting, setIsAdjusting] = useState(false);
   const [adjustError, setAdjustError] = useState(null);
+  const [isManualPunchOpen, setIsManualPunchOpen] = useState(false);
+  const [manualNotice, setManualNotice] = useState('');
 
   const fetchAttendance = async () => {
     setIsLoading(true);
@@ -175,15 +179,34 @@ export const AttendanceLive = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={fetchAttendance}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs self-start sm:self-auto"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setIsManualPunchOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold shadow-xs"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            Manual Punch
+          </button>
+          <button
+            type="button"
+            onClick={fetchAttendance}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {manualNotice && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between">
+          <span>{manualNotice}</span>
+          <button type="button" onClick={() => setManualNotice('')} className="underline font-semibold">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Pending Missed-Punch Regularization Queue (HR can edit time & approve as Manual Punch) */}
       {(regularizations.length > 0 || regNotice) && (
@@ -413,7 +436,14 @@ export const AttendanceLive = () => {
                     </td>
 
                     <td className="py-3.5 px-3">
-                      <StatusBadge status={rec.status} />
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StatusBadge status={rec.status} />
+                        {(rec.events || []).some((e) => e.punchSource === 'MANUAL') && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                            MANUAL
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
@@ -568,11 +598,21 @@ export const AttendanceLive = () => {
               Cancel
             </Button>
             <Button type="submit" variant="primary" isLoading={isAdjusting}>
-              Save & Audit
+              Save &amp; Audit
             </Button>
           </div>
         </form>
       </Modal>
+
+      <ManualPunchModal
+        isOpen={isManualPunchOpen}
+        onClose={() => setIsManualPunchOpen(false)}
+        defaultDate={targetDate}
+        onSuccess={(msg) => {
+          setManualNotice(msg);
+          fetchAttendance();
+        }}
+      />
     </div>
   );
 };

@@ -83,6 +83,7 @@ export const serializeFeaturesSummary = (features) => {
     whatsappAlerts: features.whatsappAlerts === true,
     biometricSync: features.biometricSync !== false,
     selfieVerification: features.selfieVerification !== false,
+    faceRecognition: features.faceRecognition === true,
     geofenceVerification: features.geofenceVerification !== false,
     locationQrPunch: features.locationQrPunch !== false,
     bilingualUi: features.bilingualUi !== false,

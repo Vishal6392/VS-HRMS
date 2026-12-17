@@ -4,6 +4,7 @@ import {
   resolveOperativeShiftForPunch,
   recordValidatedPunch,
 } from '../services/attendancePunchService.js';
+import { parseDateAndTimeToIst } from '../services/attendanceEngine.js';
 import {
   createInAppNotifications,
   resolveLeaveApproverUsers,
@@ -11,17 +12,6 @@ import {
 import { logAudit } from '../services/auditService.js';
 import { assertMonthOpen } from '../utils/monthLockGuard.js';
 import { getManagedLocationIds, isAreaManagerRequest } from '../middleware/tenantScope.js';
-
-const parseDateAndTimeToIst = (dateStr, timeInput) => {
-  if (!timeInput) return null;
-  const raw = String(timeInput).trim();
-  if (/^\d{2}:\d{2}(:\d{2})?$/.test(raw)) {
-    const hhmmss = raw.length === 5 ? `${raw}:00` : raw;
-    return new Date(`${dateStr}T${hhmmss}+05:30`);
-  }
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-};
 
 export const createRegularizationRequest = async (req, res) => {
   try {

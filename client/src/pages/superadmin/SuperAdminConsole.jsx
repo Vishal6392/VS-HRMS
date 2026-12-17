@@ -36,6 +36,7 @@ const FEATURE_META = [
   { key: 'mobilePunch', label: 'Mobile GPS Check-In / Out' },
   { key: 'geofenceVerification', label: 'GPS Geofence Verification' },
   { key: 'selfieVerification', label: 'Live Selfie Verification' },
+  { key: 'faceRecognition', label: 'Mobile Face Lock (AI Anti-Proxy)' },
   { key: 'locationQrPunch', label: 'Location QR Code Punch' },
   { key: 'leaveManagement', label: 'Leave & Comp-Off Management' },
   { key: 'biometricSync', label: 'Biometric Device Sync Structure' },

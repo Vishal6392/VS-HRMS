@@ -24,9 +24,12 @@ import {
   AlertTriangle,
   MapPin,
   Download,
+  ScanFace,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { formatDate } from '../../utils/formatters';
+import EmployeeFaceModal from '../../components/admin/EmployeeFaceModal';
+import ManualPunchModal from '../../components/admin/ManualPunchModal';
 
 const EmployeeWorkMetadataFields = ({
   formData,
@@ -125,7 +128,10 @@ const EmployeeWorkMetadataFields = ({
 );
 
 export const Employees = () => {
-  const { user, refreshUser, isOwnerOrHR } = useAuth();
+  const { user, refreshUser, isOwnerOrHR, features } = useAuth();
+  const [faceModalEmp, setFaceModalEmp] = useState(null);
+  const [manualPunchEmp, setManualPunchEmp] = useState(null);
+  const [manualPunchMsg, setManualPunchMsg] = useState('');
   const [employees, setEmployees] = useState([]);
   const [shifts, setShifts] = useState([]);
   const [locations, setLocations] = useState([]);
@@ -521,6 +527,15 @@ export const Employees = () => {
         </div>
       </div>
 
+      {manualPunchMsg && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between">
+          <span>{manualPunchMsg}</span>
+          <button type="button" onClick={() => setManualPunchMsg('')} className="underline font-semibold">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Main Table Card */}
       <Card className="border-slate-200 overflow-hidden shadow-card">
         {/* Controls */}
@@ -648,10 +663,50 @@ export const Employees = () => {
                         />
                         {emp.employmentStatus}
                       </span>
+                      {features?.faceRecognition && (
+                        <div className="mt-1">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                              emp.faceEnrolled
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : emp.faceLockStatus === 'RESET_REQUIRED'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            <ScanFace className="w-2.5 h-2.5" />
+                            {emp.faceEnrolled
+                              ? 'Face Locked'
+                              : emp.faceLockStatus === 'RESET_REQUIRED'
+                              ? 'Face Reset'
+                              : 'Face Pending'}
+                          </span>
+                        </div>
+                      )}
                     </td>
 
                     <td className="py-3 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {emp.employmentStatus === 'ACTIVE' && (
+                          <button
+                            type="button"
+                            onClick={() => setManualPunchEmp(emp)}
+                            className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                            title="Record Manual Punch"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {features?.faceRecognition && (
+                          <button
+                            type="button"
+                            onClick={() => setFaceModalEmp(emp)}
+                            className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                            title="Manage Face Lock (Enroll / Reset)"
+                          >
+                            <ScanFace className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenManageLocations(emp)}
@@ -1414,6 +1469,20 @@ export const Employees = () => {
           </div>
         </div>
       </Modal>
+
+      <EmployeeFaceModal
+        isOpen={Boolean(faceModalEmp)}
+        onClose={() => setFaceModalEmp(null)}
+        employee={faceModalEmp}
+        onUpdated={fetchEmployees}
+      />
+
+      <ManualPunchModal
+        isOpen={Boolean(manualPunchEmp)}
+        onClose={() => setManualPunchEmp(null)}
+        preselectedEmployee={manualPunchEmp}
+        onSuccess={(msg) => setManualPunchMsg(msg)}
+      />
     </div>
   );
 };

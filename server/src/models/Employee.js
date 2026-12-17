@@ -117,6 +117,34 @@ const employeeSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    faceEnrolled: {
+      type: Boolean,
+      default: false,
+    },
+    faceDescriptor: {
+      type: [Number],
+      default: [],
+      select: false,
+    },
+    faceSamplePhoto: {
+      type: String,
+      default: '',
+      select: false,
+    },
+    faceEnrolledAt: {
+      type: Date,
+      default: null,
+    },
+    faceEnrolledBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    faceLockStatus: {
+      type: String,
+      enum: ['UNENROLLED', 'ENROLLED', 'RESET_REQUIRED'],
+      default: 'UNENROLLED',
+    },
     documents: [employeeDocumentSchema],
     user: {
       type: mongoose.Schema.Types.ObjectId,

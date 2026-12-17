@@ -7,8 +7,15 @@ import Location from '../models/Location.js';
 import EmployeeLocationAssignment from '../models/EmployeeLocationAssignment.js';
 import { getJwtSecret } from '../config/securityConfig.js';
 import {
+  FACE_MATCH_THRESHOLD,
+  computeFaceDistance,
+  isValidFaceDescriptor,
+  normalizeFaceDescriptor,
+} from '../utils/faceMath.js';
+import {
   getShiftDateForPunch,
   getLocalDateYMD,
+  parseDateAndTimeToIst,
 } from '../services/attendanceEngine.js';
 import { logAudit } from '../services/auditService.js';
 import { calculateDistanceInMeters, validateEmployeeGeofence } from '../utils/geofence.js';
@@ -27,13 +34,14 @@ import {
   isEmployeeInScope,
 } from '../middleware/tenantScope.js';
 
-const resolveRequestEmployee = async (req, { populateShift = false } = {}) => {
+const resolveRequestEmployee = async (req, { populateShift = false, includeFaceDescriptor = false } = {}) => {
   const empId = req.user.employee?._id || req.user.employee;
   let query = empId
     ? Employee.findOne({ _id: empId, tenantId: req.tenantId })
     : null;
 
   if (query && populateShift) query = query.populate('assignedShift');
+  if (query && includeFaceDescriptor) query = query.select('+faceDescriptor +faceSamplePhoto');
   let employee = query ? await query : null;
 
   if (!employee) {
@@ -42,10 +50,103 @@ const resolveRequestEmployee = async (req, { populateShift = false } = {}) => {
       $or: [{ user: req.user._id }, { email: req.user.email?.toLowerCase().trim() }],
     });
     if (populateShift) fallbackQuery = fallbackQuery.populate('assignedShift');
+    if (includeFaceDescriptor) fallbackQuery = fallbackQuery.select('+faceDescriptor +faceSamplePhoto');
     employee = await fallbackQuery;
   }
 
   return employee;
+};
+
+const verifyAndLockEmployeeFace = async ({
+  req,
+  employee,
+  eventType,
+  faceDescriptor,
+  photoUrl = '',
+  livenessVerified = false,
+}) => {
+  if (!req.features?.faceRecognition || (eventType !== 'CHECK_IN' && eventType !== 'CHECK_OUT')) {
+    return { allowed: true, mode: 'SKIPPED' };
+  }
+
+  if (!isValidFaceDescriptor(faceDescriptor)) {
+    return {
+      allowed: false,
+      status: 400,
+      body: {
+        success: false,
+        code: 'FACE_VERIFICATION_REQUIRED',
+        message: 'Live face verification is required. Ensure camera is clear and your face is visible.',
+      },
+    };
+  }
+
+  if (!employee.faceEnrolled || !Array.isArray(employee.faceDescriptor) || employee.faceDescriptor.length !== 128) {
+    if (livenessVerified !== true) {
+      return {
+        allowed: false,
+        status: 400,
+        body: {
+          success: false,
+          code: 'LIVENESS_REQUIRED',
+          message: 'Please blink or look directly at the camera to complete first-time face lock setup.',
+        },
+      };
+    }
+
+    employee.faceEnrolled = true;
+    employee.faceDescriptor = normalizeFaceDescriptor(faceDescriptor);
+    employee.faceSamplePhoto = photoUrl ? String(photoUrl).slice(0, 120000) : '';
+    employee.faceEnrolledAt = new Date();
+    employee.faceEnrolledBy = req.user._id;
+    employee.faceLockStatus = 'ENROLLED';
+    await employee.save();
+
+    await logAudit({
+      req,
+      action: 'EMPLOYEE_FACE_ENROLLED',
+      targetModel: 'Employee',
+      targetId: employee._id,
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `First-time face lock captured automatically during ${eventType}`,
+    });
+
+    return { allowed: true, mode: 'FIRST_ENROLL', distance: 0 };
+  }
+
+  const distance = computeFaceDistance(employee.faceDescriptor, faceDescriptor);
+  if (distance > FACE_MATCH_THRESHOLD) {
+    await logAudit({
+      req,
+      action: 'FACE_MISMATCH_BLOCKED',
+      targetModel: 'AttendanceEvent',
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `Blocked ${eventType}: live face did not match enrolled profile (distance ${distance} > ${FACE_MATCH_THRESHOLD})`,
+      afterValue: {
+        employeeId: employee.employeeId,
+        eventType,
+        distance,
+        threshold: FACE_MATCH_THRESHOLD,
+        livePhotoCaptured: Boolean(photoUrl),
+      },
+    });
+
+    return {
+      allowed: false,
+      status: 403,
+      body: {
+        success: false,
+        faceMismatch: true,
+        code: 'FACE_MISMATCH',
+        distance,
+        threshold: FACE_MATCH_THRESHOLD,
+        message:
+          'Face verification failed: Face does not match your enrolled profile. Proxy punch blocked — ask HR to reset if needed.',
+      },
+    };
+  }
+
+  return { allowed: true, mode: 'MATCHED', distance };
 };
 
 export const checkPunchLocation = async (req, res) => {
@@ -87,7 +188,17 @@ export const punchAttendance = async (req, res) => {
       });
     }
 
-    const { eventType, latitude, longitude, accuracy, photoUrl = '', breakType = 'LUNCH', notes = '' } = req.body;
+    const {
+      eventType,
+      latitude,
+      longitude,
+      accuracy,
+      photoUrl = '',
+      breakType = 'LUNCH',
+      notes = '',
+      faceDescriptor = null,
+      livenessVerified = false,
+    } = req.body;
 
     if (!eventType || !['CHECK_IN', 'BREAK_START', 'BREAK_END', 'CHECK_OUT'].includes(eventType)) {
       return res.status(400).json({ success: false, message: 'Invalid or missing attendance event type.' });
@@ -110,7 +221,10 @@ export const punchAttendance = async (req, res) => {
       });
     }
 
-    const employee = await resolveRequestEmployee(req, { populateShift: true });
+    const employee = await resolveRequestEmployee(req, {
+      populateShift: true,
+      includeFaceDescriptor: req.features?.faceRecognition === true,
+    });
 
     if (!employee) {
       return res.status(400).json({ success: false, message: 'Employee profile not associated with this user.' });
@@ -174,6 +288,18 @@ export const punchAttendance = async (req, res) => {
       }
     }
 
+    const faceCheck = await verifyAndLockEmployeeFace({
+      req,
+      employee,
+      eventType,
+      faceDescriptor,
+      photoUrl,
+      livenessVerified,
+    });
+    if (!faceCheck.allowed) {
+      return res.status(faceCheck.status).json(faceCheck.body);
+    }
+
     const data = await recordValidatedPunch({
       req,
       employee,
@@ -211,6 +337,8 @@ export const qrPunchAttendance = async (req, res) => {
       photoUrl = '',
       breakType = 'LUNCH',
       notes = '',
+      faceDescriptor = null,
+      livenessVerified = false,
     } = req.body;
 
     if (!qrToken || !String(qrToken).trim()) {
@@ -273,7 +401,10 @@ export const qrPunchAttendance = async (req, res) => {
       });
     }
 
-    const employee = await resolveRequestEmployee(req, { populateShift: true });
+    const employee = await resolveRequestEmployee(req, {
+      populateShift: true,
+      includeFaceDescriptor: req.features?.faceRecognition === true,
+    });
     if (!employee) {
       return res.status(400).json({ success: false, message: 'Employee profile not associated with this user.' });
     }
@@ -357,6 +488,20 @@ export const qrPunchAttendance = async (req, res) => {
     const { shift } = await resolveOperativeShiftForPunch({ employee, punchDate: punchNow });
     if (!shift) {
       return res.status(400).json({ success: false, message: 'No shift assigned to employee. Contact HR.' });
+    }
+
+    if (req.features?.faceRecognition && Array.isArray(faceDescriptor) && faceDescriptor.length > 0) {
+      const qrFaceCheck = await verifyAndLockEmployeeFace({
+        req,
+        employee,
+        eventType,
+        faceDescriptor,
+        photoUrl,
+        livenessVerified,
+      });
+      if (!qrFaceCheck.allowed) {
+        return res.status(qrFaceCheck.status).json(qrFaceCheck.body);
+      }
     }
 
     const data = await recordValidatedPunch({
@@ -725,6 +870,196 @@ export const adjustAttendance = async (req, res) => {
     });
 
     res.json({ success: true, message: 'Attendance record adjusted successfully.', data: summary });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
+  }
+};
+
+export const recordAdminManualPunch = async (req, res) => {
+  try {
+    const {
+      employeeId,
+      attendanceDate,
+      mode = 'SINGLE',
+      eventType = 'CHECK_IN',
+      punchTime,
+      checkInTime,
+      checkOutTime,
+      reason = '',
+    } = req.body;
+
+    if (!employeeId) {
+      return res.status(400).json({ success: false, message: 'Please select an employee.' });
+    }
+    if (!reason || !String(reason).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'A reason is required when recording a manual attendance punch.',
+      });
+    }
+
+    const cleanDate = attendanceDate && /^\d{4}-\d{2}-\d{2}$/.test(attendanceDate)
+      ? attendanceDate
+      : getLocalDateYMD(new Date());
+
+    const empFilter = { tenantId: req.tenantId };
+    if (String(employeeId).match(/^[0-9a-fA-F]{24}$/)) {
+      empFilter._id = employeeId;
+    } else {
+      empFilter.employeeId = String(employeeId).trim().toUpperCase();
+    }
+
+    const employee = await Employee.findOne(empFilter).populate('assignedShift');
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'Employee not found in this company.' });
+    }
+
+    if (!(await isEmployeeInScope(req, employee))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Employee is outside your assigned location area.',
+      });
+    }
+
+    if (employee.employmentStatus !== 'ACTIVE') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot record manual punch for an inactive employee.',
+      });
+    }
+
+    await assertMonthOpen(cleanDate, req.tenantId, 'record manual attendance punch');
+
+    const cleanReason = String(reason).trim();
+    const manualGeofence = {
+      matchedLocation: null,
+      matchedLocationName: 'Manual Punch (Admin / HR)',
+      distance: 0,
+      geofenceStatus: 'EXEMPT',
+    };
+
+    const recordedEvents = [];
+    let latestSummary = null;
+
+    if (mode === 'CHECK_IN_OUT') {
+      if (!checkInTime || !checkOutTime) {
+        return res.status(400).json({
+          success: false,
+          message: 'Both Check-In time and Check-Out time are required for Full Shift mode.',
+        });
+      }
+      const inTs = parseDateAndTimeToIst(cleanDate, checkInTime);
+      let outTs = parseDateAndTimeToIst(cleanDate, checkOutTime);
+      if (!inTs || !outTs) {
+        return res.status(400).json({ success: false, message: 'Invalid Check-In or Check-Out time format.' });
+      }
+
+      const { shift } = await resolveOperativeShiftForPunch({ employee, punchDate: inTs });
+      if (!shift) {
+        return res.status(400).json({ success: false, message: 'No shift assigned to employee.' });
+      }
+
+      if (outTs <= inTs) {
+        if (shift.shiftType === 'NIGHT') {
+          outTs = new Date(outTs.getTime() + 24 * 60 * 60 * 1000);
+        } else {
+          return res.status(400).json({
+            success: false,
+            message: 'Check-Out time must be after Check-In time.',
+          });
+        }
+      }
+
+      const inResult = await recordValidatedPunch({
+        req,
+        employee,
+        shift,
+        eventType: 'CHECK_IN',
+        punchNow: inTs,
+        latitude: 0,
+        longitude: 0,
+        accuracy: 0,
+        photoUrl: '',
+        notes: `[Manual Punch] ${cleanReason}`,
+        geofenceResult: manualGeofence,
+        punchSource: 'MANUAL',
+      });
+      recordedEvents.push(inResult.event);
+
+      const outResult = await recordValidatedPunch({
+        req,
+        employee,
+        shift,
+        eventType: 'CHECK_OUT',
+        punchNow: outTs,
+        latitude: 0,
+        longitude: 0,
+        accuracy: 0,
+        photoUrl: '',
+        notes: `[Manual Punch] ${cleanReason}`,
+        geofenceResult: manualGeofence,
+        punchSource: 'MANUAL',
+      });
+      recordedEvents.push(outResult.event);
+      latestSummary = outResult.summary;
+    } else {
+      if (!['CHECK_IN', 'CHECK_OUT', 'BREAK_START', 'BREAK_END'].includes(eventType)) {
+        return res.status(400).json({ success: false, message: 'Invalid punch event type.' });
+      }
+      const punchTs = parseDateAndTimeToIst(cleanDate, punchTime);
+      if (!punchTs) {
+        return res.status(400).json({ success: false, message: 'Valid punch time (e.g. 09:30) is required.' });
+      }
+
+      const { shift } = await resolveOperativeShiftForPunch({ employee, punchDate: punchTs });
+      if (!shift) {
+        return res.status(400).json({ success: false, message: 'No shift assigned to employee.' });
+      }
+
+      const singleResult = await recordValidatedPunch({
+        req,
+        employee,
+        shift,
+        eventType,
+        punchNow: punchTs,
+        latitude: 0,
+        longitude: 0,
+        accuracy: 0,
+        photoUrl: '',
+        notes: `[Manual Punch] ${cleanReason}`,
+        geofenceResult: manualGeofence,
+        punchSource: 'MANUAL',
+      });
+      recordedEvents.push(singleResult.event);
+      latestSummary = singleResult.summary;
+    }
+
+    await logAudit({
+      req,
+      action: 'ADMIN_MANUAL_PUNCH',
+      targetModel: 'AttendanceEvent',
+      targetId: recordedEvents[0]?._id,
+      targetIdentifier: `${employee.fullName} (${employee.employeeId})`,
+      details: `Manual ${mode === 'CHECK_IN_OUT' ? 'CHECK_IN + CHECK_OUT' : eventType} recorded for ${employee.fullName} on ${cleanDate}: ${cleanReason}`,
+      afterValue: {
+        employeeId: employee.employeeId,
+        attendanceDate: cleanDate,
+        mode,
+        eventTypes: recordedEvents.map((e) => e.eventType),
+        timestamps: recordedEvents.map((e) => e.timestamp),
+        punchSource: 'MANUAL',
+        reason: cleanReason,
+      },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Manual punch recorded for ${employee.fullName} (${cleanDate}).`,
+      data: {
+        summary: latestSummary,
+        events: recordedEvents,
+      },
+    });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code });
   }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gridnest-hrms-shell-v4';
+const CACHE_NAME = 'gridnest-hrms-shell-v5';
 const SHELL_URLS = [
   '/',
   '/index.html',

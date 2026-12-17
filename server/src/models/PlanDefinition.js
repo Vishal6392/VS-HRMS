@@ -36,6 +36,7 @@ const planDefinitionSchema = new mongoose.Schema(
       locationQrPunch: { type: Boolean, default: false },
       leaveManagement: { type: Boolean, default: true },
       biometricSync: { type: Boolean, default: false },
+      faceRecognition: { type: Boolean, default: false },
       payroll: { type: Boolean, default: false },
       customReports: { type: Boolean, default: true },
       bilingualUi: { type: Boolean, default: true },

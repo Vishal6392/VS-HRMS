@@ -73,7 +73,12 @@ export const recordValidatedPunch = async ({
   const sortedEvents = [...existingEvents].sort(
     (a, b) => new Date(a.timestamp) - new Date(b.timestamp)
   );
-  const lastEvent = sortedEvents.length > 0 ? sortedEvents[sortedEvents.length - 1] : null;
+  const punchMs = new Date(punchNow).getTime();
+  const contextEvents =
+    punchSource === 'MANUAL'
+      ? sortedEvents.filter((e) => new Date(e.timestamp).getTime() <= punchMs)
+      : sortedEvents;
+  const lastEvent = contextEvents.length > 0 ? contextEvents[contextEvents.length - 1] : null;
 
   if (eventType === 'CHECK_IN') {
     if (lastEvent) {
@@ -175,7 +180,9 @@ export const recordValidatedPunch = async ({
     notes,
   });
 
-  const allEvents = [...existingEvents, newEvent];
+  const allEvents = [...existingEvents, newEvent].sort(
+    (a, b) => new Date(a.timestamp) - new Date(b.timestamp)
+  );
   const calculations = calculateAttendanceSummary(allEvents, shift, attendanceDate);
 
   if (!summary) {

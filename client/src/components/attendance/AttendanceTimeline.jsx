@@ -118,6 +118,21 @@ export const AttendanceTimeline = ({ events = [], summary = null }) => {
                     >
                       {meta.title}
                     </span>
+                    {ev.punchSource && (
+                      <span
+                        className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                          ev.punchSource === 'MANUAL'
+                            ? 'bg-amber-50 text-amber-800 border-amber-300'
+                            : ev.punchSource === 'BIOMETRIC'
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                            : ev.punchSource === 'LOCATION_QR'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {ev.punchSource}
+                      </span>
+                    )}
                   </div>
 
                   {ev.photoUrl && (

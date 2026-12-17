@@ -12,12 +12,20 @@ import {
   Lock,
   Compass,
   AlertTriangle,
+  ScanFace,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import api from '../../api/axios';
+import { useAuth } from '../../context/AuthContext';
 import Modal from '../common/Modal';
 import Button from '../common/Button';
 import { formatTime } from '../../utils/formatters';
+import {
+  FACE_MATCH_THRESHOLD,
+  computeClientFaceDistance,
+  detectLiveFaceFrame,
+  ensureFaceModelsLoaded,
+} from '../../utils/faceRecognition';
 
 export const PunchVerificationModal = ({
   isOpen,
@@ -25,11 +33,28 @@ export const PunchVerificationModal = ({
   actionType = 'CHECK_IN',
   onSubmitPunch,
 }) => {
+  const { features } = useAuth();
+  const faceLockEnabled = Boolean(features?.faceRecognition);
+
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const faceTimerRef = useRef(null);
+  const maxEarRef = useRef(0);
+  const blinkCountRef = useRef(false);
+  const faceProfileRef = useRef(null);
 
   // States
   const [photoData, setPhotoData] = useState(null);
+  const [faceProfile, setFaceProfile] = useState(null);
+  const [faceModelsReady, setFaceModelsReady] = useState(!faceLockEnabled);
+  const [faceCheckState, setFaceCheckState] = useState({
+    liveDescriptor: null,
+    livenessVerified: false,
+    faceDetected: false,
+    distance: null,
+    matched: false,
+    statusText: '',
+  });
   const [locationData, setLocationData] = useState({
     latitude: 0,
     longitude: 0,
@@ -58,6 +83,39 @@ export const PunchVerificationModal = ({
       setLocationError(null);
       setIsSuccess(false);
       setIsSubmitting(false);
+      maxEarRef.current = 0;
+      blinkCountRef.current = false;
+      faceProfileRef.current = null;
+      setFaceProfile(null);
+      setFaceCheckState({
+        liveDescriptor: null,
+        livenessVerified: false,
+        faceDetected: false,
+        distance: null,
+        matched: false,
+        statusText: faceLockEnabled ? 'Loading AI Face Lock models...' : '',
+      });
+
+      if (faceLockEnabled) {
+        setFaceModelsReady(false);
+        Promise.all([api.get('/employees/me/face-profile'), ensureFaceModelsLoaded()])
+          .then(([profRes]) => {
+            if (profRes?.data?.success) {
+              faceProfileRef.current = profRes.data.data;
+              setFaceProfile(profRes.data.data);
+            }
+            setFaceModelsReady(true);
+            setFaceCheckState((prev) => ({
+              ...prev,
+              statusText: 'Look inside the circle and BLINK once to verify.',
+            }));
+          })
+          .catch((err) => {
+            setErrorMessage(
+              err.response?.data?.message || 'Failed to initialize AI Face Lock models. Check connection and retry.'
+            );
+          });
+      }
 
       // Step 1: Detect Location & Validate Geofence (Camera will start ONLY if location is inside approved area)
       detectLocation();
@@ -200,6 +258,9 @@ export const PunchVerificationModal = ({
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => {});
       }
+      if (faceLockEnabled) {
+        startLiveFaceLoop();
+      }
     } catch (err) {
       console.warn('Camera access issue:', err);
       setCameraError('Camera hardware unavailable or permission denied.');
@@ -207,10 +268,84 @@ export const PunchVerificationModal = ({
   };
 
   const stopCamera = () => {
+    if (faceTimerRef.current) {
+      clearInterval(faceTimerRef.current);
+      faceTimerRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+  };
+
+  const startLiveFaceLoop = () => {
+    if (faceTimerRef.current) {
+      clearInterval(faceTimerRef.current);
+    }
+    let scanning = false;
+    faceTimerRef.current = setInterval(async () => {
+      if (scanning || !videoRef.current || videoRef.current.readyState < 2) return;
+      scanning = true;
+      try {
+        const res = await detectLiveFaceFrame(videoRef.current);
+        if (!res.detected || !res.descriptor) {
+          setFaceCheckState((prev) => ({
+            ...prev,
+            faceDetected: false,
+            statusText: prev.livenessVerified
+              ? 'Keep your face inside the circle...'
+              : 'Align your face in the circle and BLINK once.',
+          }));
+          return;
+        }
+
+        if (typeof res.ear === 'number') {
+          if (res.ear > maxEarRef.current) maxEarRef.current = res.ear;
+          if (
+            res.ear < 0.23 ||
+            (maxEarRef.current >= 0.26 && maxEarRef.current - res.ear >= 0.045)
+          ) {
+            blinkCountRef.current = true;
+          }
+        }
+
+        const livenessOk = Boolean(blinkCountRef.current);
+        const currentProfile = faceProfileRef.current;
+        const enrolled = Boolean(
+          currentProfile?.faceEnrolled && currentProfile?.faceDescriptor?.length === 128
+        );
+        const distance = enrolled
+          ? computeClientFaceDistance(currentProfile.faceDescriptor, res.descriptor)
+          : null;
+        const matched = enrolled ? distance <= FACE_MATCH_THRESHOLD : true;
+
+        let statusText = 'Blink your eyes once for live verification...';
+        if (livenessOk) {
+          if (!enrolled) {
+            statusText = 'Blink verified ✓ — First punch will lock your face.';
+          } else if (matched) {
+            statusText = 'Face Matched & Live Verified ✓';
+          } else {
+            statusText = 'Face mismatch — only the registered employee can punch.';
+          }
+        } else if (enrolled && !matched) {
+          statusText = 'Face mismatch — only the registered employee can punch.';
+        }
+
+        setFaceCheckState({
+          liveDescriptor: res.descriptor,
+          livenessVerified: livenessOk,
+          faceDetected: true,
+          distance,
+          matched,
+          statusText,
+        });
+      } catch {
+        // Ignore transient frame read error while camera initializes
+      } finally {
+        scanning = false;
+      }
+    }, 350);
   };
 
   const getSnapshotFromVideo = () => {
@@ -262,13 +397,28 @@ export const PunchVerificationModal = ({
       return;
     }
 
-    let captured = fallbackPhoto;
-    if (!captured) {
-      captured = getSnapshotFromVideo();
+    if (faceLockEnabled) {
+      if (!faceModelsReady || !faceCheckState.liveDescriptor) {
+        setErrorMessage('Wait for AI Face Lock to detect your face clearly in the circle.');
+        return;
+      }
+      if (!faceCheckState.livenessVerified) {
+        setErrorMessage('Please blink your eyes once in front of the camera to verify liveness.');
+        return;
+      }
+      if (faceProfile?.faceEnrolled && !faceCheckState.matched) {
+        setErrorMessage('Face does not match enrolled employee. Proxy punching is blocked.');
+        return;
+      }
     }
 
+    let captured = faceLockEnabled ? getSnapshotFromVideo() : fallbackPhoto;
+    if (!captured && !faceLockEnabled) {
+      captured = getSnapshotFromVideo() || createSimulatedPhoto();
+    }
     if (!captured) {
-      captured = createSimulatedPhoto();
+      setErrorMessage('Unable to capture selfie from camera. Please retry.');
+      return;
     }
 
     setPhotoData(captured);
@@ -284,6 +434,12 @@ export const PunchVerificationModal = ({
         accuracy: locationData.accuracy,
         photoUrl: captured,
         breakType: 'LUNCH',
+        ...(faceLockEnabled
+          ? {
+              faceDescriptor: faceCheckState.liveDescriptor,
+              livenessVerified: faceCheckState.livenessVerified,
+            }
+          : {}),
       };
 
       const result = await onSubmitPunch(payload);
@@ -354,6 +510,14 @@ export const PunchVerificationModal = ({
 
   const isLocationVerified = Boolean(geofenceCheck.result?.allowed);
   const isCheckingLocation = isLocating || geofenceCheck.isLoading;
+  const isFaceReadyToPunch =
+    !faceLockEnabled ||
+    Boolean(
+      faceModelsReady &&
+        faceCheckState.liveDescriptor &&
+        faceCheckState.livenessVerified &&
+        (!faceProfile?.faceEnrolled || faceCheckState.matched)
+    );
 
   return (
     <Modal
@@ -546,18 +710,26 @@ export const PunchVerificationModal = ({
             <div className="p-6 text-center text-slate-300">
               <VideoOff className="w-10 h-10 text-rose-400 mx-auto mb-2" />
               <p className="text-xs font-semibold text-rose-200 mb-1">{cameraError}</p>
-              <p className="text-[11px] text-slate-400 mb-3">
-                Click below to use the verified demo snapshot.
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleCaptureAndPunch(createSimulatedPhoto())}
-                icon={Sparkles}
-                className="bg-slate-800 text-white border-slate-600 hover:bg-slate-700"
-              >
-                Use Verified Snapshot & Complete
-              </Button>
+              {!faceLockEnabled ? (
+                <>
+                  <p className="text-[11px] text-slate-400 mb-3">
+                    Click below to use the verified demo snapshot.
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCaptureAndPunch(createSimulatedPhoto())}
+                    icon={Sparkles}
+                    className="bg-slate-800 text-white border-slate-600 hover:bg-slate-700"
+                  >
+                    Use Verified Snapshot & Complete
+                  </Button>
+                </>
+              ) : (
+                <p className="text-[11px] text-amber-200 mt-1">
+                  Mobile Face Lock requires a live front camera. Please allow camera access and reopen.
+                </p>
+              )}
             </div>
           ) : (
             <>
@@ -569,12 +741,34 @@ export const PunchVerificationModal = ({
                 className="w-full h-full object-cover transform -scale-x-100"
               />
               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <div className="w-48 h-48 rounded-full border-2 border-dashed border-white/60 ring-4 ring-black/20" />
+                <div
+                  className={`w-48 h-48 rounded-full border-2 border-dashed ring-4 ring-black/20 ${
+                    faceLockEnabled && faceCheckState.livenessVerified && faceCheckState.matched
+                      ? 'border-emerald-400'
+                      : faceLockEnabled && faceProfile?.faceEnrolled && faceCheckState.faceDetected && !faceCheckState.matched
+                      ? 'border-rose-500'
+                      : 'border-white/60'
+                  }`}
+                />
               </div>
               <div className="absolute top-3 left-3 bg-black/50 backdrop-blur-xs text-white text-[10px] px-2.5 py-1 rounded-full flex items-center gap-1.5 font-medium">
                 <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                 Live Camera Ready
               </div>
+              {faceLockEnabled && (
+                <div
+                  className={`absolute bottom-3 left-3 right-3 px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 backdrop-blur-xs ${
+                    faceProfile?.faceEnrolled && faceCheckState.faceDetected && !faceCheckState.matched
+                      ? 'bg-rose-900/90 text-rose-100 border border-rose-500/50'
+                      : faceCheckState.livenessVerified && faceCheckState.matched
+                      ? 'bg-emerald-900/90 text-emerald-100 border border-emerald-500/50'
+                      : 'bg-slate-900/85 text-amber-100 border border-slate-600/60'
+                  }`}
+                >
+                  <ScanFace className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{faceCheckState.statusText || 'Initializing Face Lock...'}</span>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -592,14 +786,14 @@ export const PunchVerificationModal = ({
           {!photoData ? (
             <>
               <Button
-                variant={isLocationVerified ? 'success' : 'secondary'}
+                variant={isLocationVerified && isFaceReadyToPunch ? 'success' : 'secondary'}
                 size="lg"
                 onClick={() => handleCaptureAndPunch()}
-                disabled={isSubmitting || !isLocationVerified}
+                disabled={isSubmitting || !isLocationVerified || !isFaceReadyToPunch}
                 isLoading={isSubmitting}
                 icon={Camera}
                 className={`w-full py-3.5 text-sm font-bold ${
-                  isLocationVerified
+                  isLocationVerified && isFaceReadyToPunch
                     ? 'shadow-md shadow-emerald-500/20'
                     : 'opacity-50 cursor-not-allowed bg-slate-300 text-slate-600'
                 }`}
@@ -608,10 +802,14 @@ export const PunchVerificationModal = ({
                   ? 'Verifying & Recording...'
                   : !isLocationVerified
                   ? 'Outside Geo-Fence Perimeter'
+                  : !isFaceReadyToPunch
+                  ? faceProfile?.faceEnrolled && faceCheckState.faceDetected && !faceCheckState.matched
+                    ? 'Face Does Not Match'
+                    : 'Blink & Align Face First'
                   : getButtonText()}
               </Button>
 
-              {isLocationVerified && !cameraError && (
+              {isLocationVerified && !cameraError && !faceLockEnabled && (
                 <button
                   type="button"
                   onClick={() => handleCaptureAndPunch(createSimulatedPhoto())}

@@ -10,6 +10,20 @@ export const timeToMinutes = (timeStr) => {
   return hours * 60 + minutes;
 };
 
+/**
+ * Parse a YYYY-MM-DD date and HH:mm[:ss] (IST) or ISO timestamp cleanly into a Date.
+ */
+export const parseDateAndTimeToIst = (dateStr, timeInput) => {
+  if (!timeInput) return null;
+  const raw = String(timeInput).trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(raw)) {
+    const hhmmss = raw.length === 5 ? `${raw}:00` : raw;
+    return new Date(`${dateStr}T${hhmmss}+05:30`);
+  }
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 // Helper to format minutes into "Xh Ym"
 export const formatMinutes = (totalMinutes) => {
   if (!totalMinutes || totalMinutes <= 0) return '0h 0m';
